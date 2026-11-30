@@ -119,6 +119,13 @@ dados.itens.forEach(item => { if (item.chefaoId === undefined) item.chefaoId = n
 dados.itens.forEach((item, idx) => { if (item.id === undefined) item.id = Date.now() + "_" + idx + "_" + Math.floor(Math.random() * 100000); });
 dados.itens.forEach(item => { if (!item.feitoEm) item.feitoEm = {}; });
 dados.objetivos.forEach(o => { if (o.prazo === undefined) o.prazo = null; }); // compatibilidade com objetivos antigos
+// NOVO: id estável nos marcos (hoje só endereçados por índice -- ver alternarMarco/editarMarco) e nas
+// recompensas -- usados pela sincronização com o Telegram pra casar o mesmo marco/recompensa entre
+// aparelhos. "idx" evita colisão ao migrar vários no mesmo milissegundo.
+dados.objetivos.forEach(o => { o.marcos.forEach((m, idx) => { if (m.id === undefined) m.id = Date.now() + "_" + idx + "_" + Math.floor(Math.random() * 100000); }); });
+dados.recompensas.forEach((r, idx) => { if (r.id === undefined) r.id = Date.now() + "_" + idx + "_" + Math.floor(Math.random() * 100000); });
+dados.historicoConquistas.forEach((h, idx) => { if (h.id === undefined) h.id = Date.now() + "_" + idx + "_" + Math.floor(Math.random() * 100000); });
+dados.lembretes && Object.keys(dados.lembretes).forEach(data => { (dados.lembretes[data] || []).forEach((l, idx) => { if (l.id === undefined) l.id = Date.now() + "_" + idx + "_" + Math.floor(Math.random() * 100000); }); });
 dados.biblioteca.forEach(l => { if (!l.anotacoes) l.anotacoes = []; if (l.capaDataUrl === undefined) l.capaDataUrl = null; }); // compatibilidade com livros antigos
 
 // Correção para usuários antigos
@@ -487,7 +494,7 @@ function comprarPocao(custo, cura) {
 function adicionarRecompensa() {
     const nome = document.getElementById("recompensa-nome").value; const custo = parseInt(document.getElementById("recompensa-custo").value);
     if (!nome || !custo) { alert("Preencha tudo."); return; }
-    dados.recompensas.push({ nome: nome, custo: custo });
+    dados.recompensas.push({ id: Date.now(), nome: nome, custo: custo });
     document.getElementById("recompensa-nome").value = ""; document.getElementById("recompensa-custo").value = ""; salvar();
 }
 function comprarRecompensa(index) {
@@ -640,7 +647,7 @@ function aplicarDanoChefao(chefaoId, dano) {
         chefao.estado = "selado";
         chefao.dataSelado = new Date().toISOString();
         chefao.respawnEm = new Date(Date.now() + DIAS_RESPAWN_CHEFAO * 24 * 60 * 60 * 1000).toISOString();
-        dados.historicoConquistas.unshift({ titulo: chefao.nome, tipo: "Chefão", dataConclusao: new Date().toLocaleDateString(), passos: [] });
+        dados.historicoConquistas.unshift({ id: Date.now(), titulo: chefao.nome, tipo: "Chefão", dataConclusao: new Date().toLocaleDateString(), passos: [] });
         mostrarModalBossDerrotado(chefao);
     }
 }
@@ -860,7 +867,7 @@ function removerObjetivo(id) { if(confirm("Excluir?")) { dados.objetivos = dados
 function adicionarMarco(idObjetivo, inputElement) {
     const texto = inputElement.value; if(!texto) return;
     const obj = dados.objetivos.find(o => o.id === idObjetivo);
-    if(obj) { obj.marcos.push({ texto: texto, feito: false }); dados.pontosAcumulados += 2; inputElement.value = ""; salvar(); }
+    if(obj) { obj.marcos.push({ id: Date.now(), texto: texto, feito: false }); dados.pontosAcumulados += 2; inputElement.value = ""; salvar(); }
 }
 function alternarMarco(idObjetivo, indexMarco) {
     const obj = dados.objetivos.find(o => o.id === idObjetivo);
@@ -882,6 +889,7 @@ function arquivarObjetivo(id) {
         dados.pontosAcumulados += 150;
         tocarSom();
         dados.historicoConquistas.unshift({
+            id: Date.now(),
             titulo: obj.titulo,
             tipo: obj.tipo === 'cascata' ? 'Meta de Vida' : 'Skill',
             dataConclusao: new Date().toLocaleDateString(),
@@ -8273,8 +8281,8 @@ function mergerSrsItems(mapaA, mapaB) {
 
 function estadoSyncTelegramPadrao() {
     return {
-        espelhoProgresso: { itens: {}, srsItens: {}, srsRevisoesLog: [], stats: {}, biblioteca: {} },
-        hadChaves: { itens: [], srsItens: [], biblioteca: [] },
+        espelhoProgresso: { itens: {}, srsItens: {}, srsRevisoesLog: [], stats: {}, biblioteca: {}, objetivos: {}, recompensas: {}, lembretes: {}, historicoConquistas: {} },
+        hadChaves: { itens: [], srsItens: [], biblioteca: [], objetivos: [], recompensas: [], lembretes: [], historicoConquistas: [] },
         statsNoUltimoSync: { pontosAcumulados: 0, maestriaAcumulada: {} },
         statsPublicado: { pontosAcumulados: { total: 0 }, maestriaAcumulada: {} },
         espelhoPosicoes: {},
@@ -8425,7 +8433,7 @@ async function executarSyncTelegram() {
         const meuId = obterIdDispositivoSync();
         const estado = obterEstadoSyncTelegram();
 
-        const remoto = (await lerDocumentoMarcadoTelegram(api, TAG_PROGRESSO_TELEGRAM, ARQUIVO_PROGRESSO_TELEGRAM)) || { itens: {}, srsItens: {}, srsRevisoesLog: [], stats: {}, biblioteca: {} };
+        const remoto = (await lerDocumentoMarcadoTelegram(api, TAG_PROGRESSO_TELEGRAM, ARQUIVO_PROGRESSO_TELEGRAM)) || { itens: {}, srsItens: {}, srsRevisoesLog: [], stats: {}, biblioteca: {}, objetivos: {}, recompensas: {}, lembretes: {}, historicoConquistas: {} };
 
         // --- Itens (missões) ---
         const mapaItensAtual = arrayComIdParaMapa(dados.itens.map(itemParaSync));
@@ -8461,7 +8469,28 @@ async function executarSyncTelegram() {
         const { doc: bibliotecaComMudancas } = calcularMudancasLocaisBiblioteca(estado.espelhoProgresso.biblioteca || {}, mapaBibliotecaAtual, estado.hadChaves.biblioteca || [], agoraOuSeedTelegram(estado.hadChaves.biblioteca, agora), bibliotecaIguaisPorConteudo);
         const bibliotecaFinal = mergerBiblioteca(remoto.biblioteca || {}, bibliotecaComMudancas);
 
-        const progressoFinal = { itens: itensFinal, srsItens: srsFinal, srsRevisoesLog: logFinal, stats: statsFinal, biblioteca: bibliotecaFinal };
+        // --- Objetivos + marcos ---
+        const mapaObjetivosAtual = arrayComIdParaMapa(dados.objetivos);
+        const { doc: objetivosComMudancas } = calcularMudancasLocaisObjetivos(estado.espelhoProgresso.objetivos || {}, mapaObjetivosAtual, estado.hadChaves.objetivos || [], agoraOuSeedTelegram(estado.hadChaves.objetivos, agora), objetivosIguaisPorConteudo);
+        const objetivosFinal = mergerObjetivos(remoto.objetivos || {}, objetivosComMudancas);
+
+        // --- Recompensas, lembretes, histórico de conquistas (imutáveis, só adicionar/remover) ---
+        const mapaRecompensasAtual = arrayComIdParaMapa(dados.recompensas);
+        const { doc: recompensasComMudancas } = calcularMudancasLocais(estado.espelhoProgresso.recompensas || {}, mapaRecompensasAtual, estado.hadChaves.recompensas || [], agoraOuSeedTelegram(estado.hadChaves.recompensas, agora), (a, b) => a.nome === b.nome && a.custo === b.custo);
+        const recompensasFinal = mergerPorChaveMaisRecente(remoto.recompensas || {}, recompensasComMudancas);
+
+        const mapaLembretesAtual = lembretesParaMapa(dados.lembretes);
+        const { doc: lembretesComMudancas } = calcularMudancasLocais(estado.espelhoProgresso.lembretes || {}, mapaLembretesAtual, estado.hadChaves.lembretes || [], agoraOuSeedTelegram(estado.hadChaves.lembretes, agora), (a, b) => a.texto === b.texto && a.data === b.data);
+        const lembretesFinal = mergerPorChaveMaisRecente(remoto.lembretes || {}, lembretesComMudancas);
+
+        const mapaConquistasAtual = arrayAnotacoesParaMapa(dados.historicoConquistas);
+        const { doc: conquistasComMudancas } = calcularMudancasLocais(estado.espelhoProgresso.historicoConquistas || {}, mapaConquistasAtual, estado.hadChaves.historicoConquistas || [], agoraOuSeedTelegram(estado.hadChaves.historicoConquistas, agora), (a, b) => a.titulo === b.titulo && a.tipo === b.tipo && a.dataConclusao === b.dataConclusao);
+        const conquistasFinal = mergerPorChaveMaisRecente(remoto.historicoConquistas || {}, conquistasComMudancas);
+
+        const progressoFinal = {
+            itens: itensFinal, srsItens: srsFinal, srsRevisoesLog: logFinal, stats: statsFinal, biblioteca: bibliotecaFinal,
+            objetivos: objetivosFinal, recompensas: recompensasFinal, lembretes: lembretesFinal, historicoConquistas: conquistasFinal
+        };
 
         if (JSON.stringify(progressoFinal) !== JSON.stringify(remoto)) {
             await escreverDocumentoMarcadoTelegram(api, TAG_PROGRESSO_TELEGRAM, ARQUIVO_PROGRESSO_TELEGRAM, progressoFinal, "Progresso do RPG HARDCORE: missões, XP, cards de revisão e biblioteca");
@@ -8475,11 +8504,19 @@ async function executarSyncTelegram() {
         dados.pontosAcumulados = pontosFinal;
         dados.maestriaAcumulada = maestriaFinal;
         aplicarBibliotecaSincronizada(bibliotecaFinal);
+        aplicarObjetivosSincronizados(objetivosFinal);
+        dados.recompensas = aplicarListaSimplesSincronizada(recompensasFinal, dados.recompensas);
+        aplicarLembretesSincronizados(lembretesFinal);
+        dados.historicoConquistas = aplicarListaSimplesSincronizada(conquistasFinal, dados.historicoConquistas);
 
         estado.espelhoProgresso = progressoFinal;
         estado.hadChaves.itens = Object.keys(itensFinal).filter(k => !itensFinal[k].removido);
         estado.hadChaves.srsItens = Object.keys(srsFinal).filter(k => !srsFinal[k].removido);
         estado.hadChaves.biblioteca = Object.keys(bibliotecaFinal).filter(k => !bibliotecaFinal[k].removido);
+        estado.hadChaves.objetivos = Object.keys(objetivosFinal).filter(k => !objetivosFinal[k].removido);
+        estado.hadChaves.recompensas = Object.keys(recompensasFinal).filter(k => !recompensasFinal[k].removido);
+        estado.hadChaves.lembretes = Object.keys(lembretesFinal).filter(k => !lembretesFinal[k].removido);
+        estado.hadChaves.historicoConquistas = Object.keys(conquistasFinal).filter(k => !conquistasFinal[k].removido);
         estado.statsNoUltimoSync = { pontosAcumulados: pontosFinal, maestriaAcumulada: maestriaFinal };
         estado.statsPublicado = { pontosAcumulados: deltaPontos, maestriaAcumulada: deltaMaestria };
         salvarEstadoSyncTelegram(estado);
@@ -8651,6 +8688,107 @@ function mergerBiblioteca(mapaA, mapaB) {
         out[chave] = { ...maisRecente, anotacoes: mergerPorChaveMaisRecente(a.anotacoes || {}, b.anotacoes || {}) };
     }
     return out;
+}
+
+// --- Objetivos + marcos: mesmo padrão de conteúdo + sub-estrutura independente de itens/feitoEm e
+// --- biblioteca/anotações (editar o objetivo não pode perder marcos concluídos em outro aparelho, e
+// --- vice-versa). Marcos não têm recorrência (sem reset diário), então um latest-wins simples por
+// --- marco (via calcularMudancasLocais/mergerPorChaveMaisRecente genéricos) já é suficiente -- não
+// --- precisam do tratamento por data do feitoEm das missões. ---
+const CAMPOS_CONTEUDO_OBJETIVO = ["titulo", "tipo", "prazo", "concluido"];
+function objetivosIguaisPorConteudo(a, b) { return CAMPOS_CONTEUDO_OBJETIVO.every(c => JSON.stringify(a[c]) === JSON.stringify(b[c])); }
+const iguaisConteudoMarco = (a, b) => a.texto === b.texto && a.feito === b.feito;
+
+function calcularMudancasLocaisObjetivos(espelho, atual, hadChaves, agora, iguaisConteudo) {
+    const doc = { ...espelho };
+    let mudou = false;
+    const hadSet = new Set(hadChaves);
+    for (const [chave, obj] of Object.entries(atual)) {
+        const existente = doc[chave];
+        const marcosAtuais = arrayAnotacoesParaMapa(obj.marcos); // função genérica (chaveia por .id) -- reaproveitada
+        const { doc: marcosMesclados, mudou: marcosMudaram } = calcularMudancasLocais(
+            existente ? (existente.marcos || {}) : {}, marcosAtuais,
+            existente ? (existente.marcosHad || []) : [], agora, iguaisConteudoMarco
+        );
+        if (existente && !existente.removido && iguaisConteudo(existente, obj)) {
+            if (marcosMudaram) {
+                doc[chave] = { ...existente, marcos: marcosMesclados, marcosHad: Object.keys(marcosAtuais) };
+                mudou = true;
+            }
+            continue;
+        }
+        if (existente && !hadSet.has(chave) && !existente.removido) continue;
+        doc[chave] = { ...obj, marcos: marcosMesclados, marcosHad: Object.keys(marcosAtuais), removido: false, atualizadoEm: agora };
+        mudou = true;
+    }
+    for (const chave of hadChaves) {
+        const existente = doc[chave];
+        if (!atual[chave] && existente && !existente.removido) {
+            doc[chave] = { ...existente, removido: true, atualizadoEm: agora };
+            mudou = true;
+        }
+    }
+    return { doc, mudou };
+}
+
+function mergerObjetivos(mapaA, mapaB) {
+    const out = {};
+    for (const chave of new Set([...Object.keys(mapaA), ...Object.keys(mapaB)])) {
+        const a = mapaA[chave], b = mapaB[chave];
+        if (a && !b) { out[chave] = a; continue; }
+        if (b && !a) { out[chave] = b; continue; }
+        const maisRecente = (b.atualizadoEm > a.atualizadoEm) ? b : a;
+        out[chave] = { ...maisRecente, marcos: mergerPorChaveMaisRecente(a.marcos || {}, b.marcos || {}) };
+    }
+    return out;
+}
+
+// Aplica de volta em dados.objetivos -- mesmo princípio de aplicarItensSincronizados/
+// aplicarBibliotecaSincronizada (dado puro, preserva o que é local).
+function aplicarObjetivosSincronizados(objetivosFinalMapa) {
+    const vistos = new Set();
+    const resultado = [];
+    for (const objLocal of dados.objetivos) {
+        const chave = String(objLocal.id);
+        vistos.add(chave);
+        const sincronizado = objetivosFinalMapa[chave];
+        if (!sincronizado || sincronizado.removido) continue;
+        resultado.push({ ...objLocal, ...selecionarCampos(sincronizado, CAMPOS_CONTEUDO_OBJETIVO), marcos: mapaParaArrayAnotacoes(sincronizado.marcos || {}, objLocal.marcos) });
+    }
+    for (const [chave, sincronizado] of Object.entries(objetivosFinalMapa)) {
+        if (vistos.has(chave) || sincronizado.removido) continue;
+        resultado.push({ id: sincronizado.id, ...selecionarCampos(sincronizado, CAMPOS_CONTEUDO_OBJETIVO), marcos: mapaParaArrayAnotacoes(sincronizado.marcos || {}, []) });
+    }
+    dados.objetivos = resultado;
+}
+
+// --- Recompensas, lembretes e histórico de conquistas: todos "imutáveis depois de criados" (só
+// --- existe adicionar/remover -- confirmado lendo o código, nenhum tem função de editar), então
+// --- reaproveitam calcularMudancasLocais/mergerPorChaveMaisRecente genéricos direto, sem nenhuma
+// --- lógica nova -- só a conversão array<->mapa (e, pra lembretes, achatar o agrupamento por data). ---
+
+function aplicarListaSimplesSincronizada(listaFinalMapa, arrayLocalAtual) {
+    return mapaParaArrayAnotacoes(listaFinalMapa, arrayLocalAtual);
+}
+
+// Lembretes são {data: [itens]} -- achata pra {id: {...item, data}} pra sincronizar como um mapa só,
+// e reagrupa por data ao aplicar de volta.
+function lembretesParaMapa(lembretes) {
+    const mapa = {};
+    for (const [data, itens] of Object.entries(lembretes || {})) {
+        for (const item of itens) mapa[String(item.id)] = { ...item, data, removido: false };
+    }
+    return mapa;
+}
+function aplicarLembretesSincronizados(lembretesFinalMapa) {
+    const porData = {};
+    for (const [, item] of Object.entries(lembretesFinalMapa)) {
+        if (item.removido) continue;
+        const data = item.data;
+        if (!porData[data]) porData[data] = [];
+        porData[data].push({ id: item.id, texto: item.texto });
+    }
+    dados.lembretes = porData;
 }
 
 // Posições de leitura: documento separado e leve (atualiza a cada virada de página -- subir o
