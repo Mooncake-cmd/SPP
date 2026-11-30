@@ -112,6 +112,12 @@ if (dados.ultimaData === undefined) dados.ultimaData = "";
 dados.itens.forEach(item => { if (!item.recorrencia) item.recorrencia = { tipo: 'diaria' }; }); // compatibilidade com missões antigas
 dados.itens.forEach(item => { if (item.diasSeguidosIncompleta === undefined) item.diasSeguidosIncompleta = 0; }); // compatibilidade com o escalonamento de dano/pontos
 dados.itens.forEach(item => { if (item.chefaoId === undefined) item.chefaoId = null; }); // compatibilidade com missões de antes dos Chefões
+// NOVO: id estável (não muda ao reordenar/editar) e feitoEm (histórico de datas concluídas, por
+// aparelho) — usados pela sincronização com o Telegram (ver seção própria) pra casar a mesma missão
+// entre aparelhos e pra resetDiario() não aplicar dano de novo por algo já concluído em outro lugar
+// (ver missaoConcluidaNoDia). "idx" evita colisão ao migrar vários itens antigos no mesmo milissegundo.
+dados.itens.forEach((item, idx) => { if (item.id === undefined) item.id = Date.now() + "_" + idx + "_" + Math.floor(Math.random() * 100000); });
+dados.itens.forEach(item => { if (!item.feitoEm) item.feitoEm = {}; });
 dados.objetivos.forEach(o => { if (o.prazo === undefined) o.prazo = null; }); // compatibilidade com objetivos antigos
 dados.biblioteca.forEach(l => { if (!l.anotacoes) l.anotacoes = []; if (l.capaDataUrl === undefined) l.capaDataUrl = null; }); // compatibilidade com livros antigos
 
@@ -202,6 +208,7 @@ function salvarDados() {
         promessaSrsItems = salvarSrsItemsIndexedDB(dados.srsItems).catch(err => console.error("Falha ao salvar os cards de SRS no IndexedDB:", err));
     }
     agendarSincronizacaoDrive();
+    agendarSincronizacaoTelegram();
     return promessaSrsItems;
 }
 // Retorna a mesma promise de salvarDados() — quem só chama salvar() e segue em frente (a grande
@@ -245,6 +252,17 @@ function calcularDanoPrevistoHoje() {
 
 function ehDataIsoValida(str) { return typeof str === "string" && /^\d{4}-\d{2}-\d{2}$/.test(str); }
 
+// NOVO: decide se uma missão conta como concluída num dia específico do laço de resetDiario() —
+// item.feito local só é confiável pro 1º dia do laço (dados.ultimaData, o último dia em que o app
+// esteve de fato aberto aqui); pra os dias seguintes (ou pra esse mesmo dia, se outro aparelho já
+// sincronizou a conclusão antes deste rodar), usa feitoEm — ver seção de sincronização com o
+// Telegram. Função pura de propósito (sem acessar "dados"/DOM) pra ficar fácil de testar isolada.
+function missaoConcluidaNoDia(item, dataIsoDoDia, ehPrimeiroDiaDoLaco) {
+    if (ehPrimeiroDiaDoLaco && item.feito) return true;
+    const registro = item.feitoEm && item.feitoEm[dataIsoDoDia];
+    return !!(registro && registro.valor === true);
+}
+
 function resetDiario() {
     const hojeIso = hojeISO();
 
@@ -269,17 +287,27 @@ function resetDiario() {
 
     while (cursor < limite && diasProcessados < MAX_DIAS) {
         const diaSemanaProcessado = cursor.getDay();
+        const dataIsoCursor = dataParaIsoLocal(cursor);
         let danoDoDia = 0;
         dados.itens.forEach(item => {
             const ativoNesseDia = !item.recorrencia || item.recorrencia.tipo === 'diaria' || (item.recorrencia.tipo === 'semanal' && item.recorrencia.diaSemana === diaSemanaProcessado);
-            if (ativoNesseDia && !item.feito) {
-                const valor = calcularPontosEscalonados(item);
-                danoDoDia += valor;
-                item.diasSeguidosIncompleta = (item.diasSeguidosIncompleta || 0) + 1;
-                // NOVO: se essa missão está ligada a um chefão, não cumpri-la regenera o HP dele nesse
-                // mesmo valor — o dano que ele teria tomado se a missão fosse concluída.
-                if (item.chefaoId) regenerarChefao(item.chefaoId, valor);
+            if (!ativoNesseDia) return;
+            // NOVO: além do item.feito local (só vale no 1º dia do laço), conta como concluída se outro
+            // aparelho já sincronizou essa data como feita (feitoEm) — ver missaoConcluidaNoDia e a
+            // seção de sincronização com o Telegram. Sem isso, um aparelho que ficou fechado tomaria
+            // dano de novo por uma missão que já foi cumprida (só que em outro aparelho) nesse meio tempo.
+            if (missaoConcluidaNoDia(item, dataIsoCursor, diasProcessados === 0)) {
+                // Dia concluído (local ou via sync) quebra a sequência de atraso, igual ao que já
+                // acontece ao marcar a missão manualmente (ver alternarItem).
+                item.diasSeguidosIncompleta = 0;
+                return;
             }
+            const valor = calcularPontosEscalonados(item);
+            danoDoDia += valor;
+            item.diasSeguidosIncompleta = (item.diasSeguidosIncompleta || 0) + 1;
+            // NOVO: se essa missão está ligada a um chefão, não cumpri-la regenera o HP dele nesse
+            // mesmo valor — o dano que ele teria tomado se a missão fosse concluída.
+            if (item.chefaoId) regenerarChefao(item.chefaoId, valor);
         });
 
         danoTotalGeral += danoDoDia;
@@ -487,13 +515,21 @@ function adicionarItem() {
     const chefaoSelect = document.getElementById("item-chefao");
     const chefaoId = chefaoSelect && chefaoSelect.value ? parseInt(chefaoSelect.value) : null;
 
-    dados.itens.push({ descricao: desc, pontos: pts, atributos: attrs, categoria: cat.trim() || "Geral", feito: false, recorrencia: recorrencia, chefaoId: chefaoId });
+    dados.itens.push({ id: Date.now(), descricao: desc, pontos: pts, atributos: attrs, categoria: cat.trim() || "Geral", feito: false, recorrencia: recorrencia, chefaoId: chefaoId, feitoEm: {} });
     document.getElementById("desc").value = ""; document.getElementById("pts").value = ""; document.getElementById("attrs").value = ""; document.getElementById("cat").value = ""; salvar();
 }
 function alternarItem(index, marcado) {
     if (!dados.itens[index]) return;
     let item = dados.itens[index];
     let listaAtributos = item.atributos ? item.atributos.split(',').map(s => s.trim()).filter(s => s !== "") : [];
+
+    // NOVO: registra a mudança de hoje em feitoEm ANTES de qualquer early-return abaixo (ver seção de
+    // sincronização com o Telegram) — resetDiario() de outro aparelho e o merge entre aparelhos
+    // dependem desse registro ter o atualizadoEm de quando a ação de verdade aconteceu.
+    if (!item.feitoEm) item.feitoEm = {};
+    if ((marcado && !item.feito) || (!marcado && item.feito)) {
+        item.feitoEm[hojeISO()] = { valor: marcado, atualizadoEm: Date.now() };
+    }
 
     if (marcado && !item.feito) {
         const diasAntes = item.diasSeguidosIncompleta || 0;
@@ -7632,6 +7668,840 @@ function importarBackupComLivros(arquivo) {
         console.error("Erro ao importar backup:", err);
         alert("Não foi possível importar este backup. Verifique se o arquivo não está corrompido.");
     });
+}
+
+// ============================================================
+// === SINCRONIZAÇÃO COM O TELEGRAM (opcional, por aparelho) ===
+// ============================================================
+// Alternativa à sincronização com o Google Drive (seção abaixo) usando a própria conta de Telegram
+// do usuário como "nuvem": sem servidor nenhum do RPG HARDCORE no meio, sem limite de armazenamento
+// (diferente dos 15GB do Drive) e com o próprio Telegram guardando os arquivos dos livros. Porta pro
+// vanilla JS a arquitetura do Alexandria (projeto irmão, mesmo autor — ver gramApi.ts/telegramCloud.ts
+// lá), sem nada do que o Alexandria tem e o RPG HARDCORE não usa (grupos, tópicos, vídeos, mensagens
+// patrocinadas): aqui é sempre a conversa "Mensagens Salvas" (Saved Messages) da própria conta.
+//
+// Biblioteca usada: teleproto (fork mantido do GramJS — ver teleproto/LICENSE), vendorizada e
+// empacotada num arquivo ESM só (teleproto/teleproto.min.js), carregada sob demanda com import()
+// dinâmico (mesmo padrão do djvu-rs/libarchive — ver carregarBibliotecaCbr/promiseDjvuRs) — ninguém
+// que não usa a sincronização paga o custo de carregar ~1,5MB de biblioteca de MTProto.
+//
+// O que sincroniza (documentos marcados com uma legenda fixa numa mensagem só — a mais recente
+// substitui a(s) anterior(es), igual ao Alexandria — ver lerDocumentoMarcadoTelegram/
+// escreverDocumentoMarcadoTelegram): "progresso" (missões + cards de SRS + log de revisões +
+// XP/maestria/estatísticas + organização da biblioteca) e "posições" (só a página atual de cada
+// livro — documento separado de propósito, porque muda a cada virada de página, e subir o documento
+// pesado inteiro a cada página seria desperdício — ver seção de design/merge). Os ARQUIVOS dos livros
+// vão cada um em sua própria mensagem, identificados por chaveConteudo (ver Biblioteca).
+//
+// Credenciais (api_id/api_hash de my.telegram.org, criadas uma vez pelo usuário) e a sessão de login
+// (gerada ao entrar) ficam só no localStorage DESTE aparelho — nunca passam pelo documento
+// sincronizado (são o que permite conectar ao Telegram pra buscar o documento, não dá pra guardar
+// "dentro" dele). A senha de duas etapas, quando a conta tem uma, nunca é enviada nem pra este app
+// nem pro Telegram: teleproto calcula a prova SRP localmente (ver Password.js no pacote teleproto,
+// função computeCheck) — confirmado lendo o código-fonte antes de usar, não só documentação.
+
+let promiseTeleproto = null;
+function carregarTeleproto() {
+    if (!promiseTeleproto) promiseTeleproto = import("./teleproto/teleproto.min.js");
+    return promiseTeleproto;
+}
+
+// --- Credenciais e sessão (armazenamento local, por aparelho — nunca sincronizado, ver acima) ---
+
+function obterCredenciaisTelegram() {
+    try {
+        const bruto = localStorage.getItem("spp_telegram_credenciais");
+        if (!bruto) return null;
+        const c = JSON.parse(bruto);
+        if (!c.apiId || !c.apiHash) return null;
+        return c;
+    } catch { return null; }
+}
+function salvarCredenciaisTelegram(apiId, apiHash) {
+    localStorage.setItem("spp_telegram_credenciais", JSON.stringify({ apiId: parseInt(apiId), apiHash: String(apiHash).trim() }));
+}
+function obterSessaoTelegram() { return localStorage.getItem("spp_telegram_sessao") || ""; }
+function salvarSessaoTelegram(sessao) { localStorage.setItem("spp_telegram_sessao", sessao); }
+function limparSessaoTelegram() { localStorage.removeItem("spp_telegram_sessao"); }
+
+// Como este aparelho aparece em Telegram → Configurações → Dispositivos (mesma ideia do Alexandria,
+// adaptada: sem número de versão porque o RPG HARDCORE não tem build/empacotamento).
+function infoDispositivoTelegram() {
+    const ua = navigator.userAgent;
+    const navegador = /Edg\//.test(ua) ? "Edge" : /OPR\//.test(ua) ? "Opera" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "navegador";
+    const win = /Windows NT (\d+\.\d+)/.exec(ua);
+    const mapaWin = { "6.1": "7", "6.2": "8", "6.3": "8.1", "10.0": "10/11" };
+    const sistema = win ? `Windows ${mapaWin[win[1]] || win[1]}` : /Android/.test(ua) ? "Android" : /iPhone|iPad/.test(ua) ? "iOS" : /Mac OS X/.test(ua) ? "macOS" : /Linux/.test(ua) ? "Linux" : "Web";
+    const tipo = /Android|iPhone|iPad|Mobile/.test(ua) ? "celular" : "computador";
+    return { model: `RPG HARDCORE · ${tipo} (${navegador} no ${sistema})`, system: sistema, version: "site" };
+}
+
+function criarClienteTelegram(mod, credenciais, sessao) {
+    const info = infoDispositivoTelegram();
+    const cliente = new mod.TelegramClient(new mod.StringSession(sessao || ""), credenciais.apiId, credenciais.apiHash, {
+        connectionRetries: 3,
+        floodSleepThreshold: 300, // espera quietamente quando o Telegram pede (FLOOD_WAIT) em vez de insistir
+        deviceModel: info.model,
+        systemVersion: info.system,
+        appVersion: info.version,
+        langCode: "pt",
+        useWSS: true
+    });
+    cliente.setParseMode(undefined); // legendas em texto puro -- as marcas usam "_" (ex: #spp_progresso)
+    return cliente;
+}
+
+// Traduz o erro cru do Telegram (ex: PHONE_CODE_INVALID) pra uma mensagem legível.
+function erroTelegram(e) {
+    const codigo = (e && e.errorMessage) || (e instanceof Error ? e.message : String(e));
+    if (/PHONE_NUMBER_INVALID/.test(codigo)) return "Número inválido. Use o formato internacional, com código do país e DDD (ex: +55...).";
+    if (/PHONE_CODE_INVALID|PHONE_CODE_EMPTY/.test(codigo)) return "Código incorreto.";
+    if (/PHONE_CODE_EXPIRED/.test(codigo)) return "O código venceu. Peça outro.";
+    if (/PASSWORD_HASH_INVALID/.test(codigo)) return "Senha de duas etapas incorreta.";
+    if (/API_ID_INVALID|API_ID_PUBLISHED_FLOOD/.test(codigo)) return "api_id ou api_hash inválidos. Confira em my.telegram.org.";
+    if (/FLOOD_WAIT/.test(codigo)) return "O Telegram pediu para esperar um pouco antes de tentar de novo.";
+    if (/AUTH_KEY_UNREGISTERED|SESSION_REVOKED|USER_DEACTIVATED/.test(codigo)) return "A sessão do Telegram foi encerrada. Entre de novo.";
+    return `O Telegram respondeu: ${codigo}`;
+}
+
+// --- Login em etapas: telefone -> código -> (senha de duas etapas, só se a conta tiver) ---
+
+function criarLoginTelegram(mod, credenciais) {
+    const cliente = criarClienteTelegram(mod, credenciais, "");
+    let telefone = "";
+    let hashCodigoTelefone = "";
+    return {
+        async enviarCodigo(telefoneDigitado) {
+            await cliente.connect();
+            telefone = telefoneDigitado.replace(/[^\d+]/g, "");
+            const resultado = await cliente.sendCode(credenciais, telefone);
+            hashCodigoTelefone = resultado.phoneCodeHash;
+            return { porApp: !!resultado.isCodeViaApp }; // teleproto informa se o código vem pelo próprio Telegram ou por SMS
+        },
+        // 'ok' = entrou; 'senha' = a conta tem senha de duas etapas (chamar confirmarSenha a seguir).
+        async confirmarCodigo(codigo) {
+            try {
+                const resultado = await cliente.invoke(new mod.Api.auth.SignIn({ phoneNumber: telefone, phoneCodeHash: hashCodigoTelefone, phoneCode: codigo.trim() }));
+                if (resultado instanceof mod.Api.auth.AuthorizationSignUpRequired) throw new Error("Este número não tem conta no Telegram.");
+                return "ok";
+            } catch (e) {
+                if (e && e.errorMessage === "SESSION_PASSWORD_NEEDED") return "senha";
+                throw e;
+            }
+        },
+        async confirmarSenha(senha) {
+            let falhou = null;
+            await cliente.signInWithPassword(credenciais, { password: async () => senha, onError: async (e) => { falhou = e; return true; } });
+            if (falhou) throw falhou;
+        },
+        async finalizar() {
+            const eu = await cliente.getMe();
+            const nome = [eu.firstName, eu.lastName].filter(Boolean).join(" ") || eu.username || "Telegram";
+            const sessao = cliente.session.save();
+            await cliente.disconnect();
+            return { sessao, nome };
+        },
+        // Pra fechar a conexão sem completar o login (ex: usuário cancelou o modal no meio do fluxo).
+        async cancelar() { await cliente.disconnect().catch(() => {}); }
+    };
+}
+
+// --- Cliente conectado (compartilhado nesta aba -- reconecta se credenciais/sessão mudarem) ---
+
+let clienteTelegramCompartilhado = null; // { chave, cliente }
+async function obterClienteTelegramConectado(mod, credenciais, sessao) {
+    const chave = credenciais.apiId + ":" + sessao;
+    if (!clienteTelegramCompartilhado || clienteTelegramCompartilhado.chave !== chave) {
+        if (clienteTelegramCompartilhado) await clienteTelegramCompartilhado.cliente.disconnect().catch(() => {});
+        clienteTelegramCompartilhado = { chave, cliente: criarClienteTelegram(mod, credenciais, sessao) };
+    }
+    if (!clienteTelegramCompartilhado.cliente.connected) await clienteTelegramCompartilhado.cliente.connect();
+    return clienteTelegramCompartilhado.cliente;
+}
+// Esquece a conexão atual (a próxima chamada reconecta) -- útil se uma chamada ficar presa depois de
+// uma queda de rede (a biblioteca, por padrão, pode esperar pra sempre numa conexão morta).
+async function descartarConexaoTelegram() {
+    const antigo = clienteTelegramCompartilhado;
+    clienteTelegramCompartilhado = null;
+    if (antigo) await antigo.cliente.disconnect().catch(() => {});
+}
+async function desconectarTelegram(credenciais, sessao) {
+    const mod = await carregarTeleproto();
+    const cliente = await obterClienteTelegramConectado(mod, credenciais, sessao);
+    try { await cliente.invoke(new mod.Api.auth.LogOut()); }
+    finally { await cliente.disconnect().catch(() => {}); clienteTelegramCompartilhado = null; }
+}
+
+// --- Operações básicas sobre "Mensagens Salvas" (mesma forma do TgApi do Alexandria, simplificada:
+// --- sempre a própria conta, nunca um grupo -- search/upload/download/remove). ---
+
+function numeroDeTelegram(valor) { return typeof valor === "number" ? valor : Number((valor && valor.toString()) || 0); }
+
+function mensagemTelegramParaObjeto(mod, m) {
+    const documento = (m.media instanceof mod.Api.MessageMediaDocument && m.media.document instanceof mod.Api.Document) ? m.media.document : null;
+    const nomeArquivo = documento && documento.attributes.find(a => a instanceof mod.Api.DocumentAttributeFilename);
+    return {
+        id: m.id,
+        legenda: m.message || "",
+        nomeArquivo: nomeArquivo ? nomeArquivo.fileName : undefined,
+        tamanho: documento ? numeroDeTelegram(documento.size) : undefined,
+        data: m.date // segundos desde 1970, como o Telegram manda
+    };
+}
+
+// api: { search(tag), files(limit), upload(nome, bytes, legenda, onProgresso), download(id, onProgresso), remove(ids) }
+function criarApiTelegram(mod, cliente) {
+    const peer = "me";
+    return {
+        async search(tag) {
+            const mensagens = await cliente.getMessages(peer, { search: tag, limit: 1000 });
+            return mensagens.filter(m => m instanceof mod.Api.Message).map(m => mensagemTelegramParaObjeto(mod, m));
+        },
+        async files(limit = 200) {
+            const mensagens = await cliente.getMessages(peer, { filter: new mod.Api.InputMessagesFilterDocument(), limit });
+            return mensagens.filter(m => m instanceof mod.Api.Message).map(m => mensagemTelegramParaObjeto(mod, m));
+        },
+        async upload(nome, bytes, legenda, onProgresso) {
+            // NOVO: a teleproto/GramJS, sozinha, trata arquivos acima de 20MB como caminho no disco (só
+            // existe no Node) e falha com "Either one of `buffer` or `filePath` should be specified".
+            // Passar maxBufferSize no tamanho do próprio arquivo força ela a ler da memória (confirmado
+            // no mesmo comentário do Alexandria, que já tinha batido nesse problema).
+            const arquivo = new mod.CustomFile(nome, bytes.byteLength, "", mod.Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+            const enviado = await cliente.uploadFile({ file: arquivo, workers: 1, maxBufferSize: bytes.byteLength + 1, onProgress: p => onProgresso && onProgresso(p) });
+            const mensagem = await cliente.sendFile(peer, { file: enviado, caption: legenda, forceDocument: true });
+            return mensagemTelegramParaObjeto(mod, mensagem);
+        },
+        async download(idMensagem, onProgresso) {
+            const [mensagem] = await cliente.getMessages(peer, { ids: idMensagem });
+            if (!mensagem) throw new Error("A mensagem não foi encontrada no Telegram (pode ter sido apagada em outro aparelho).");
+            const dados = await cliente.downloadMedia(mensagem, {
+                progressCallback: (feito, total) => { if (onProgresso) { const t = numeroDeTelegram(total); onProgresso(t ? numeroDeTelegram(feito) / t : 0); } }
+            });
+            if (!dados || typeof dados === "string") throw new Error("O Telegram não devolveu o arquivo.");
+            return new Uint8Array(dados.buffer, dados.byteOffset, dados.byteLength);
+        },
+        async remove(ids) { await cliente.deleteMessages(peer, ids, { revoke: true }); }
+    };
+}
+
+// --- Documento marcado (JSON genérico numa mensagem só, achado pela legenda -- mesmo padrão do
+// --- readConfig/writeConfig do Alexandria, generalizado pra servir tanto o doc de progresso quanto o
+// --- de posições). A busca por texto do Telegram pode demorar a enxergar uma mensagem recém-enviada;
+// --- por isso os arquivos recentes (files) também são olhados, não só search. ---
+
+async function mensagensDocumentoMarcado(api, tag, nomeArquivo) {
+    const [achadas, recentes] = await Promise.all([api.search(tag), api.files(100)]);
+    const vistas = new Set();
+    return [...achadas, ...recentes]
+        .filter(m => m.legenda.includes(tag) && (!m.nomeArquivo || m.nomeArquivo === nomeArquivo) && !vistas.has(m.id) && vistas.add(m.id))
+        .sort((a, b) => b.data - a.data || b.id - a.id);
+}
+
+// Lê o documento (objeto JS já parseado) ou null se nunca foi gravado.
+async function lerDocumentoMarcadoTelegram(api, tag, nomeArquivo) {
+    const mensagens = await mensagensDocumentoMarcado(api, tag, nomeArquivo);
+    if (!mensagens.length) return null;
+    const bytes = await api.download(mensagens[0].id);
+    return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+// Grava o objeto (substitui o que estava lá: o CHAMADOR já é responsável por ter mesclado com o que
+// leu antes de chamar — ver seção de sincronização/wiring) e apaga as mensagens antigas desse tipo.
+async function escreverDocumentoMarcadoTelegram(api, tag, nomeArquivo, objeto, descricaoLegenda) {
+    const antigas = await mensagensDocumentoMarcado(api, tag, nomeArquivo);
+    const legenda = `${tag}\n${descricaoLegenda} (gerado pelo RPG HARDCORE -- não apague).`;
+    const bytes = new TextEncoder().encode(JSON.stringify(objeto));
+    await api.upload(nomeArquivo, bytes, legenda);
+    if (antigas.length) await api.remove(antigas.map(m => m.id));
+}
+
+// --- Identidade de conteúdo dos livros (chaveConteudo) — mesma ideia do bookKey do Alexandria: hash
+// do nome normalizado + tamanho, não do arquivo inteiro (rápido mesmo pra livros grandes), suficiente
+// pra reconhecer "é o mesmo livro" entre aparelhos sem depender do id local (que é aleatório por
+// aparelho — ver handleUploadLivros). crypto.subtle existe sempre aqui: GitHub Pages é https sempre,
+// então, diferente do Alexandria (que também roda localmente/sem https), não precisa de um SHA-256
+// alternativo em JS puro pra esse caso.
+async function calcularChaveConteudoLivro(nome, tamanho) {
+    const normalizado = nome.trim().normalize("NFC").toLowerCase().replace(/\s+/g, " ");
+    const dados = new TextEncoder().encode(`${normalizado}|${tamanho}`);
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", dados));
+    return Array.from(digest.slice(0, 12), b => b.toString(16).padStart(2, "0")).join("");
+}
+
+// --- Arquivos dos livros: cada um numa mensagem própria, legenda com a marca + um JSON com
+// --- chaveConteudo/nome/tamanho/tipo (mesmo padrão do bookCaption/parseBookCaption do Alexandria). ---
+
+const MARCA_LIVRO_TELEGRAM = "#spp_livro";
+const TAMANHO_MAXIMO_ARQUIVO_TELEGRAM = 2000 * 1024 * 1024; // maior arquivo que o Telegram aceita numa conta comum
+
+function legendaLivroTelegram(chaveConteudo, nome, tamanho, tipo) {
+    return `${MARCA_LIVRO_TELEGRAM}\n📖 ${nome}\nspp:${JSON.stringify({ k: chaveConteudo, n: nome, s: tamanho, t: tipo })}`;
+}
+function interpretarLegendaLivroTelegram(mensagem) {
+    if (!mensagem.legenda.includes(MARCA_LIVRO_TELEGRAM)) return null;
+    const linha = mensagem.legenda.split("\n").find(l => l.startsWith("spp:"));
+    if (!linha) return null;
+    try {
+        const meta = JSON.parse(linha.slice("spp:".length));
+        if (!meta.k || !meta.n) return null;
+        return { chaveConteudo: meta.k, nome: meta.n, tamanho: meta.s || mensagem.tamanho || 0, tipo: meta.t || "", idMensagem: mensagem.id, data: mensagem.data * 1000 };
+    } catch { return null; }
+}
+
+// Livros da nuvem (o mais recente de cada chaveConteudo, se houver repetidos -- ex: duas contas
+// subindo o mesmo livro antes de sincronizar entre si).
+async function listarLivrosNaNuvemTelegram(api) {
+    const mensagens = await api.search(MARCA_LIVRO_TELEGRAM);
+    const livros = new Map();
+    for (const m of mensagens) {
+        const livro = interpretarLegendaLivroTelegram(m);
+        if (!livro) continue;
+        const existente = livros.get(livro.chaveConteudo);
+        if (!existente || existente.data < livro.data) livros.set(livro.chaveConteudo, livro);
+    }
+    return [...livros.values()];
+}
+
+// Envia o livro só se ainda não estiver na nuvem (outro aparelho pode já ter subido o mesmo arquivo).
+async function enviarLivroNuvemTelegram(api, nome, tipo, bytes, onProgresso) {
+    if (bytes.byteLength > TAMANHO_MAXIMO_ARQUIVO_TELEGRAM) throw new Error("Arquivo maior que 2GB: o Telegram não aceita.");
+    const chaveConteudo = await calcularChaveConteudoLivro(nome, bytes.byteLength);
+    const existente = (await listarLivrosNaNuvemTelegram(api)).find(l => l.chaveConteudo === chaveConteudo);
+    if (existente) return { livro: existente, jaExistia: true };
+    const mensagem = await api.upload(nome, bytes, legendaLivroTelegram(chaveConteudo, nome, bytes.byteLength, tipo), onProgresso);
+    return { livro: { chaveConteudo, nome, tamanho: bytes.byteLength, tipo, idMensagem: mensagem.id, data: mensagem.data * 1000 }, jaExistia: false };
+}
+async function baixarLivroNuvemTelegram(api, livro, onProgresso) {
+    return api.download(livro.idMensagem, onProgresso);
+}
+// Apaga da nuvem todas as mensagens desse livro (normalmente só uma, mas cobre repetidos antigos).
+async function removerLivroNuvemTelegram(api, chaveConteudo) {
+    const mensagens = await api.search(MARCA_LIVRO_TELEGRAM);
+    const ids = [];
+    for (const m of mensagens) { const livro = interpretarLegendaLivroTelegram(m); if (livro && livro.chaveConteudo === chaveConteudo) ids.push(m.id); }
+    if (ids.length) await api.remove(ids);
+}
+
+// --- Lógica pura de merge (testada isolada, sem DOM/rede, antes de entrar aqui — 49 casos cobrindo
+// --- inclusive os 2 bugs reais encontrados e corrigidos ainda no design: feitoEm não podia aceitar um
+// --- desmarcar de verdade, e um campo tocado por uma ação independente não podia ganhar de uma edição
+// --- de conteúdo mais recente só por compartilharem um timestamp de registro só). ---
+
+// Junta dois mapas {chave: {..., atualizadoEm}} — vale o item com atualizadoEm maior. Empate: "a" vence.
+function mergerPorChaveMaisRecente(a, b) {
+    const out = { ...a };
+    for (const [chave, item] of Object.entries(b)) {
+        if (!out[chave] || item.atualizadoEm > out[chave].atualizadoEm) out[chave] = item;
+    }
+    return out;
+}
+
+// Log de revisão é histórico (nunca se sobrescreve) — junta por união, removendo duplicatas pela
+// combinação cardId+dataHora.
+function mergeLogsRevisao(logA, logB) {
+    const vistos = new Set();
+    const resultado = [];
+    for (const entrada of [...logA, ...logB]) {
+        const chave = entrada.cardId + "|" + entrada.dataHora;
+        if (vistos.has(chave)) continue;
+        vistos.add(chave);
+        resultado.push(entrada);
+    }
+    resultado.sort((x, y) => new Date(x.dataHora) - new Date(y.dataHora));
+    return resultado;
+}
+
+// Datas de conclusão de missão: cada data tem {valor, atualizadoEm}; merge = vale o atualizadoEm mais
+// recente por data (não é só união/nunca-remove -- precisa aceitar um desmarcar de verdade no mesmo
+// dia). resetDiario() NUNCA escreve em feitoEm (só lê -- ver missaoConcluidaNoDia), só alternarItem
+// escreve, sempre com um atualizadoEm real -- por isso o reset automático de um aparelho não tem como
+// "ganhar" de uma ação real do usuário em outro.
+function mergeFeitoPorData(a, b) { return mergerPorChaveMaisRecente(a, b); }
+
+// --- Contribuição própria por DELTA (pontosAcumulados/historicoDiario/maestriaAcumulada): diferente
+// --- do Alexandria (onde cada aparelho já mantém seu próprio contador separado por natureza), aqui
+// --- esses campos são ÚNICOS e compartilhados -- cada aparelho guarda, fora de "dados", o valor local
+// --- no último sync e o total que ele mesmo já publicou, e manda só a DIFERENÇA desde então. ---
+function calcularContribuicaoPropriaPorDelta(mapaAtual, mapaNoUltimoSync, totalPublicadoAnterior) {
+    const novoTotal = { ...totalPublicadoAnterior };
+    for (const chave of new Set([...Object.keys(mapaAtual), ...Object.keys(mapaNoUltimoSync)])) {
+        const delta = (mapaAtual[chave] || 0) - (mapaNoUltimoSync[chave] || 0);
+        if (delta !== 0) novoTotal[chave] = (novoTotal[chave] || 0) + delta;
+    }
+    return novoTotal;
+}
+// Valor final pra gravar em "dados": a própria contribuição (já o total acumulado) + a soma do que
+// cada OUTRO aparelho publicou por último (nunca soma o mesmo aparelho duas vezes).
+function valorFinalComOutrosDispositivos(meuTotalPublicado, statsPorDispositivo, proprioId, extrairMapa) {
+    const total = { ...meuTotalPublicado };
+    for (const [idDispositivo, registro] of Object.entries(statsPorDispositivo)) {
+        if (idDispositivo === proprioId) continue;
+        for (const [chave, valor] of Object.entries(extrairMapa(registro))) {
+            total[chave] = (total[chave] || 0) + valor;
+        }
+    }
+    return total;
+}
+
+// Junta o mapa de itens (missões) de dois aparelhos -- feitoEm é SEMPRE unido (mergeFeitoPorData),
+// nunca descartado mesmo quando o resto do item perde o atualizadoEm.
+function mergerItensMissao(mapaA, mapaB) {
+    const out = {};
+    for (const chave of new Set([...Object.keys(mapaA), ...Object.keys(mapaB)])) {
+        const a = mapaA[chave], b = mapaB[chave];
+        if (a && !b) { out[chave] = a; continue; }
+        if (b && !a) { out[chave] = b; continue; }
+        const maisRecente = (b.atualizadoEm > a.atualizadoEm) ? b : a;
+        out[chave] = { ...maisRecente, feitoEm: mergeFeitoPorData(a.feitoEm || {}, b.feitoEm || {}) };
+    }
+    return out;
+}
+
+// Mudanças locais de ITENS desde o espelho -- feitoEm sempre incorpora o valor local atual (já vem
+// com atualizadoEm de verdade, gravado por alternarItem); o resto do conteúdo só ganha um atualizadoEm
+// novo quando ELE PRÓPRIO mudou (ver comentário no topo da seção sobre os 2 bugs corrigidos).
+function calcularMudancasLocaisItens(espelho, atual, hadChaves, agora, iguaisConteudo) {
+    const doc = { ...espelho };
+    let mudou = false;
+    const hadSet = new Set(hadChaves);
+
+    for (const [chave, item] of Object.entries(atual)) {
+        const existente = doc[chave];
+        const feitoEmAtual = item.feitoEm || {};
+        if (existente && !existente.removido && iguaisConteudo(existente, item)) {
+            const feitoEmMesclado = mergeFeitoPorData(existente.feitoEm || {}, feitoEmAtual);
+            if (JSON.stringify(feitoEmMesclado) !== JSON.stringify(existente.feitoEm || {})) {
+                doc[chave] = { ...existente, feitoEm: feitoEmMesclado };
+                mudou = true;
+            }
+            continue;
+        }
+        if (existente && !hadSet.has(chave) && !existente.removido) continue;
+        doc[chave] = { ...item, feitoEm: mergeFeitoPorData(existente ? (existente.feitoEm || {}) : {}, feitoEmAtual), removido: false, atualizadoEm: agora };
+        mudou = true;
+    }
+    for (const chave of hadChaves) {
+        const existente = doc[chave];
+        if (!atual[chave] && existente && !existente.removido) {
+            doc[chave] = { ...existente, removido: true, atualizadoEm: agora };
+            mudou = true;
+        }
+    }
+    return { doc, mudou };
+}
+
+// Converte array<->mapa chaveado por id (missões E cards de SRS -- os dois têm .id estável).
+function arrayComIdParaMapa(lista) {
+    const mapa = {};
+    for (const item of lista) mapa[item.id] = item;
+    return mapa;
+}
+function mapaParaArrayComId(mapa, ordemLocalAtual) {
+    const vistos = new Set();
+    const resultado = [];
+    for (const item of ordemLocalAtual) {
+        const chave = String(item.id);
+        vistos.add(chave);
+        const atualizado = mapa[chave];
+        if (atualizado && !atualizado.removido) resultado.push(atualizado);
+    }
+    for (const [chave, item] of Object.entries(mapa)) {
+        if (!vistos.has(chave) && !item.removido) resultado.push(item);
+    }
+    return resultado;
+}
+
+// --- Cards de SRS: mesma separação de "grupos independentes" dos itens/feitoEm, mas com campos
+// --- simples em vez de um mapa por data: CONTEÚDO (editar o card) e AGENDAMENTO (resultado de
+// --- revisar -- data_proxima_revisao/fsrs*). Revisar com conteúdo local desatualizado não pode
+// --- clobberar uma edição de conteúdo mais recente feita em outro aparelho, e vice-versa. ---
+const CAMPOS_CONTEUDO_SRS = ["tema", "subtema", "tipo", "resposta", "clozePartes"];
+const CAMPOS_AGENDAMENTO_SRS = ["data_proxima_revisao", "intervalo_atual", "fsrsEstabilidade", "fsrsDificuldade", "fsrsUltimaRevisao"];
+
+function selecionarCampos(obj, campos) {
+    const out = {};
+    for (const c of campos) out[c] = obj[c];
+    return out;
+}
+function iguaisPorCampos(a, b, campos) {
+    return campos.every(c => JSON.stringify(a[c]) === JSON.stringify(b[c]));
+}
+
+function calcularMudancasLocaisSrsItems(espelho, atual, hadChaves, agora) {
+    const doc = { ...espelho };
+    let mudou = false;
+    const hadSet = new Set(hadChaves);
+
+    for (const [chave, item] of Object.entries(atual)) {
+        const existente = doc[chave];
+        if (!existente || existente.removido) {
+            if (existente && existente.removido && !hadSet.has(chave)) continue;
+            doc[chave] = {
+                ...selecionarCampos(item, CAMPOS_CONTEUDO_SRS), atualizadoEmConteudo: agora,
+                ...selecionarCampos(item, CAMPOS_AGENDAMENTO_SRS), atualizadoEmAgendamento: agora,
+                removido: false
+            };
+            mudou = true;
+            continue;
+        }
+        if (!hadSet.has(chave)) continue;
+        let novo = existente;
+        if (!iguaisPorCampos(existente, item, CAMPOS_CONTEUDO_SRS)) {
+            novo = { ...novo, ...selecionarCampos(item, CAMPOS_CONTEUDO_SRS), atualizadoEmConteudo: agora };
+            mudou = true;
+        }
+        if (!iguaisPorCampos(existente, item, CAMPOS_AGENDAMENTO_SRS)) {
+            novo = { ...novo, ...selecionarCampos(item, CAMPOS_AGENDAMENTO_SRS), atualizadoEmAgendamento: agora };
+            mudou = true;
+        }
+        doc[chave] = novo;
+    }
+    for (const chave of hadChaves) {
+        const existente = doc[chave];
+        if (!atual[chave] && existente && !existente.removido) {
+            doc[chave] = { ...existente, removido: true, atualizadoEmConteudo: agora, atualizadoEmAgendamento: agora };
+            mudou = true;
+        }
+    }
+    return { doc, mudou };
+}
+
+function mergerSrsItems(mapaA, mapaB) {
+    const out = {};
+    for (const chave of new Set([...Object.keys(mapaA), ...Object.keys(mapaB)])) {
+        const a = mapaA[chave], b = mapaB[chave];
+        if (a && !b) { out[chave] = a; continue; }
+        if (b && !a) { out[chave] = b; continue; }
+        const bVenceConteudo = b.atualizadoEmConteudo > a.atualizadoEmConteudo;
+        const bVenceAgendamento = b.atualizadoEmAgendamento > a.atualizadoEmAgendamento;
+        const aMax = Math.max(a.atualizadoEmConteudo, a.atualizadoEmAgendamento);
+        const bMax = Math.max(b.atualizadoEmConteudo, b.atualizadoEmAgendamento);
+        out[chave] = {
+            ...selecionarCampos(bVenceConteudo ? b : a, CAMPOS_CONTEUDO_SRS),
+            atualizadoEmConteudo: Math.max(a.atualizadoEmConteudo, b.atualizadoEmConteudo),
+            ...selecionarCampos(bVenceAgendamento ? b : a, CAMPOS_AGENDAMENTO_SRS),
+            atualizadoEmAgendamento: Math.max(a.atualizadoEmAgendamento, b.atualizadoEmAgendamento),
+            removido: (bMax > aMax) ? !!b.removido : !!a.removido
+        };
+    }
+    return out;
+}
+
+// --- Estado de sincronização (espelho/hadChaves/stats publicados) -- NUNCA no "dados" ao vivo, só
+// --- bookkeeping interno pra decidir o que mudou localmente desde a última sincronização (ver
+// --- calcularMudancasLocaisItens/calcularMudancasLocaisSrsItems) e quanto este aparelho contribuiu
+// --- pra XP/maestria (ver calcularContribuicaoPropriaPorDelta). ---
+
+function estadoSyncTelegramPadrao() {
+    return {
+        espelhoProgresso: { itens: {}, srsItens: {}, srsRevisoesLog: [], stats: {} },
+        hadChaves: { itens: [], srsItens: [] },
+        statsNoUltimoSync: { pontosAcumulados: 0, maestriaAcumulada: {} },
+        statsPublicado: { pontosAcumulados: { total: 0 }, maestriaAcumulada: {} }
+    };
+}
+function obterEstadoSyncTelegram() {
+    try {
+        const bruto = localStorage.getItem("spp_telegram_estado_sync");
+        if (!bruto) return estadoSyncTelegramPadrao();
+        return { ...estadoSyncTelegramPadrao(), ...JSON.parse(bruto) };
+    } catch { return estadoSyncTelegramPadrao(); }
+}
+function salvarEstadoSyncTelegram(estado) {
+    localStorage.setItem("spp_telegram_estado_sync", JSON.stringify(estado));
+}
+
+const TAG_PROGRESSO_TELEGRAM = "#spp_progresso";
+const ARQUIVO_PROGRESSO_TELEGRAM = "spp-progresso.json";
+
+// --- Itens (missões): só estes campos fazem parte do que é sincronizado -- "feito"/
+// --- diasSeguidosIncompleta/ultimoValorConcedido/diasAntesDoUltimoCompleto são LOCAIS/transitórios
+// --- (cada aparelho tem o seu próprio ciclo de resetDiario -- ver missaoConcluidaNoDia) e NUNCA devem
+// --- ser lidos de outro aparelho nem mandados pro Telegram (bug em potencial pego na revisão: sem
+// --- esse filtro explícito, o merge genérico espalharia esses campos no documento sincronizado). ---
+const CAMPOS_CONTEUDO_ITEM_SYNC = ["descricao", "pontos", "atributos", "categoria", "recorrencia", "chefaoId"];
+function itemParaSync(item) {
+    return { id: item.id, feitoEm: item.feitoEm || {}, ...selecionarCampos(item, CAMPOS_CONTEUDO_ITEM_SYNC) };
+}
+function itensIguaisPorConteudo(a, b) {
+    return CAMPOS_CONTEUDO_ITEM_SYNC.every(c => JSON.stringify(a[c]) === JSON.stringify(b[c]));
+}
+
+// Aplica o mapa de itens já mesclado de volta em dados.itens -- preserva os campos locais/
+// transitórios dos itens que já existiam aqui (nunca sobrescritos pelo que veio de outro aparelho),
+// e dá valores-base sensatos pra itens novos (só existiam em outro aparelho).
+function aplicarItensSincronizados(itensFinalMapa) {
+    const vistos = new Set();
+    const resultado = [];
+    for (const itemLocal of dados.itens) {
+        const chave = String(itemLocal.id);
+        vistos.add(chave);
+        const sincronizado = itensFinalMapa[chave];
+        if (!sincronizado || sincronizado.removido) continue; // removido aqui ou em outro aparelho
+        resultado.push({ ...itemLocal, ...selecionarCampos(sincronizado, CAMPOS_CONTEUDO_ITEM_SYNC), feitoEm: sincronizado.feitoEm || {} });
+    }
+    for (const [chave, sincronizado] of Object.entries(itensFinalMapa)) {
+        if (vistos.has(chave) || sincronizado.removido) continue;
+        const feitoEm = sincronizado.feitoEm || {};
+        const registroHoje = feitoEm[hojeISO()];
+        resultado.push({
+            id: sincronizado.id, ...selecionarCampos(sincronizado, CAMPOS_CONTEUDO_ITEM_SYNC), feitoEm,
+            feito: !!(registroHoje && registroHoje.valor === true), diasSeguidosIncompleta: 0
+        });
+    }
+    dados.itens = resultado;
+}
+
+// Mesma ideia pra cards de SRS: "id" já é a identidade estável; os campos de conteúdo/agendamento já
+// são explicitamente selecionados por calcularMudancasLocaisSrsItems/mergerSrsItems (ver
+// CAMPOS_CONTEUDO_SRS/CAMPOS_AGENDAMENTO_SRS), então não há campo local/transitório pra filtrar aqui
+// (processarRevisaoSRS só escreve exatamente os campos de agendamento -- confirmado lendo o código).
+function aplicarSrsItemsSincronizados(srsFinalMapa) {
+    const vistos = new Set();
+    const resultado = [];
+    for (const cardLocal of dados.srsItems) {
+        const chave = String(cardLocal.id);
+        vistos.add(chave);
+        const sincronizado = srsFinalMapa[chave];
+        if (!sincronizado || sincronizado.removido) continue;
+        resultado.push({ ...cardLocal, ...selecionarCampos(sincronizado, CAMPOS_CONTEUDO_SRS), ...selecionarCampos(sincronizado, CAMPOS_AGENDAMENTO_SRS) });
+    }
+    for (const [chave, sincronizado] of Object.entries(srsFinalMapa)) {
+        if (vistos.has(chave) || sincronizado.removido) continue;
+        resultado.push({ id: isNaN(Number(chave)) ? chave : Number(chave), ...selecionarCampos(sincronizado, CAMPOS_CONTEUDO_SRS), ...selecionarCampos(sincronizado, CAMPOS_AGENDAMENTO_SRS) });
+    }
+    dados.srsItems = resultado;
+    srsItemsAlterado = true; // ver processarRevisaoSRS -- sem isso salvarDados() não gravaria a mudança no IndexedDB
+}
+
+let sincronizandoTelegram = false;
+let syncTelegramPendente = null;
+const SYNC_TELEGRAM_DEBOUNCE_MS = 20000; // mesmo intervalo do Drive -- espera 20s sem mudança nova antes de sincronizar
+
+// Chamado em TODA salvarDados() (ver lá) -- não faz nada se o Telegram não estiver conectado neste
+// aparelho (checagem rápida e síncrona, sem precisar carregar a biblioteca só pra descobrir isso).
+function agendarSincronizacaoTelegram() {
+    if (!obterCredenciaisTelegram() || !obterSessaoTelegram()) return;
+    clearTimeout(syncTelegramPendente);
+    syncTelegramPendente = setTimeout(executarSyncTelegram, SYNC_TELEGRAM_DEBOUNCE_MS);
+}
+
+// Uma passada de sincronização: missões + cards de SRS + log de revisões + XP/maestria (stats por
+// aparelho, por delta -- ver calcularContribuicaoPropriaPorDelta). Biblioteca/posições/arquivos dos
+// livros ainda não estão aqui (próxima etapa). Nunca roda em paralelo com ela mesma (sincronizandoTelegram).
+async function executarSyncTelegram() {
+    if (sincronizandoTelegram) return;
+    const credenciais = obterCredenciaisTelegram();
+    const sessao = obterSessaoTelegram();
+    if (!credenciais || !sessao) return;
+    sincronizandoTelegram = true;
+    try {
+        const mod = await carregarTeleproto();
+        const cliente = await obterClienteTelegramConectado(mod, credenciais, sessao);
+        const api = criarApiTelegram(mod, cliente);
+        const agora = Date.now();
+        const meuId = obterIdDispositivoSync();
+        const estado = obterEstadoSyncTelegram();
+
+        const remoto = (await lerDocumentoMarcadoTelegram(api, TAG_PROGRESSO_TELEGRAM, ARQUIVO_PROGRESSO_TELEGRAM)) || { itens: {}, srsItens: {}, srsRevisoesLog: [], stats: {} };
+
+        // --- Itens (missões) ---
+        const mapaItensAtual = arrayComIdParaMapa(dados.itens.map(itemParaSync));
+        const { doc: itensComMudancas } = calcularMudancasLocaisItens(estado.espelhoProgresso.itens || {}, mapaItensAtual, estado.hadChaves.itens || [], agora, itensIguaisPorConteudo);
+        const itensFinal = mergerItensMissao(itensComMudancas, remoto.itens || {});
+
+        // --- Cards de SRS ---
+        const mapaSrsAtual = arrayComIdParaMapa(dados.srsItems);
+        const { doc: srsComMudancas } = calcularMudancasLocaisSrsItems(estado.espelhoProgresso.srsItens || {}, mapaSrsAtual, estado.hadChaves.srsItens || [], agora);
+        const srsFinal = mergerSrsItems(srsComMudancas, remoto.srsItens || {});
+
+        // --- Log de revisões (histórico puro, só união) ---
+        const logFinal = mergeLogsRevisao(dados.srsRevisoesLog || [], remoto.srsRevisoesLog || []);
+
+        // --- Stats (XP/maestria) por delta, um aparelho nunca conta a própria contribuição 2x ---
+        const pontosAntesDoMerge = dados.pontosAcumulados;
+        const maestriaAntesDoMerge = dados.maestriaAcumulada || {};
+        const deltaPontos = calcularContribuicaoPropriaPorDelta({ total: pontosAntesDoMerge }, { total: estado.statsNoUltimoSync.pontosAcumulados || 0 }, estado.statsPublicado.pontosAcumulados || { total: 0 });
+        const deltaMaestria = calcularContribuicaoPropriaPorDelta(maestriaAntesDoMerge, estado.statsNoUltimoSync.maestriaAcumulada || {}, estado.statsPublicado.maestriaAcumulada || {});
+        const statsFinal = mergerPorChaveMaisRecente(remoto.stats || {}, { [meuId]: { atualizadoEm: agora, pontosAcumulados: deltaPontos, maestriaAcumulada: deltaMaestria } });
+        const pontosFinal = valorFinalComOutrosDispositivos(deltaPontos, statsFinal, meuId, s => s.pontosAcumulados).total;
+        const maestriaFinal = valorFinalComOutrosDispositivos(deltaMaestria, statsFinal, meuId, s => s.maestriaAcumulada);
+
+        const progressoFinal = { itens: itensFinal, srsItens: srsFinal, srsRevisoesLog: logFinal, stats: statsFinal };
+
+        if (JSON.stringify(progressoFinal) !== JSON.stringify(remoto)) {
+            await escreverDocumentoMarcadoTelegram(api, TAG_PROGRESSO_TELEGRAM, ARQUIVO_PROGRESSO_TELEGRAM, progressoFinal, "Progresso do RPG HARDCORE: missões, XP, cards de revisão");
+        }
+
+        // --- Aplica de volta em "dados" (sempre como dado puro -- nunca repete os efeitos colaterais
+        // --- de alternarItem/processarRevisaoSRS, que já aconteceram no aparelho que originou a mudança) ---
+        aplicarItensSincronizados(itensFinal);
+        aplicarSrsItemsSincronizados(srsFinal);
+        dados.srsRevisoesLog = logFinal;
+        dados.pontosAcumulados = pontosFinal;
+        dados.maestriaAcumulada = maestriaFinal;
+
+        estado.espelhoProgresso = progressoFinal;
+        estado.hadChaves.itens = Object.keys(itensFinal).filter(k => !itensFinal[k].removido);
+        estado.hadChaves.srsItens = Object.keys(srsFinal).filter(k => !srsFinal[k].removido);
+        estado.statsNoUltimoSync = { pontosAcumulados: pontosFinal, maestriaAcumulada: maestriaFinal };
+        estado.statsPublicado = { pontosAcumulados: deltaPontos, maestriaAcumulada: deltaMaestria };
+        salvarEstadoSyncTelegram(estado);
+
+        salvar();
+        telegramConectado = true;
+        telegramUltimaSincronizacaoEm = agora;
+    } catch (e) {
+        console.error("Sincronização com o Telegram falhou:", e);
+    } finally {
+        sincronizandoTelegram = false;
+        atualizarUiSincronizacaoTelegram();
+    }
+}
+
+// --- UI: estado de conexão + modal de login em etapas ---
+
+let telegramConectado = false;
+let telegramUltimaSincronizacaoEm = null;
+let loginTelegramEmAndamento = null; // objeto devolvido por criarLoginTelegram(), vivo durante o modal
+
+function atualizarUiSincronizacaoTelegram() {
+    const status = document.getElementById("telegram-sync-status");
+    if (!status) return; // UI ainda não existe nessa página/versão
+    const btnConectar = document.getElementById("btn-conectar-telegram");
+    const btnDesconectar = document.getElementById("btn-desconectar-telegram");
+    const btnSyncAgora = document.getElementById("btn-sincronizar-telegram-agora");
+    if (telegramConectado) {
+        const ultima = telegramUltimaSincronizacaoEm ? new Date(telegramUltimaSincronizacaoEm).toLocaleTimeString("pt-BR") : "ainda não sincronizou";
+        status.textContent = `✅ Conectado — última sincronização: ${ultima}`;
+        btnConectar.classList.add("oculto");
+        btnDesconectar.classList.remove("oculto");
+        btnSyncAgora.classList.remove("oculto");
+    } else {
+        status.textContent = "🔌 Desconectado";
+        btnConectar.classList.remove("oculto");
+        btnDesconectar.classList.add("oculto");
+        btnSyncAgora.classList.add("oculto");
+    }
+}
+
+// Mostra só a etapa pedida (esconde as outras 4) -- nunca mais de uma visível ao mesmo tempo.
+function abrirEtapaLoginTelegram(etapa) {
+    for (const nome of ["credenciais", "telefone", "codigo", "senha", "carregando"]) {
+        const el = document.getElementById("telegram-etapa-" + nome);
+        if (el) el.classList.toggle("oculto", nome !== etapa);
+    }
+}
+function mostrarErroLoginTelegram(mensagem) {
+    const el = document.getElementById("telegram-login-erro");
+    el.textContent = "⚠️ " + mensagem;
+    el.classList.remove("oculto");
+}
+function limparErroLoginTelegram() {
+    document.getElementById("telegram-login-erro").classList.add("oculto");
+}
+
+function abrirModalLoginTelegram() {
+    limparErroLoginTelegram();
+    const credenciaisSalvas = obterCredenciaisTelegram();
+    if (credenciaisSalvas) {
+        document.getElementById("telegram-input-api-id").value = credenciaisSalvas.apiId;
+        document.getElementById("telegram-input-api-hash").value = credenciaisSalvas.apiHash;
+    }
+    abrirEtapaLoginTelegram("credenciais");
+    document.getElementById("telegram-login-modal").classList.remove("modal-oculto");
+}
+function fecharModalLoginTelegram() {
+    document.getElementById("telegram-login-modal").classList.add("modal-oculto");
+    if (loginTelegramEmAndamento) { loginTelegramEmAndamento.cancelar(); loginTelegramEmAndamento = null; }
+}
+
+async function telegramLoginContinuarCredenciais() {
+    limparErroLoginTelegram();
+    const apiId = document.getElementById("telegram-input-api-id").value.trim();
+    const apiHash = document.getElementById("telegram-input-api-hash").value.trim();
+    if (!apiId || !apiHash) { mostrarErroLoginTelegram("Preencha api_id e api_hash."); return; }
+    salvarCredenciaisTelegram(apiId, apiHash);
+    abrirEtapaLoginTelegram("telefone");
+}
+
+async function telegramLoginEnviarCodigo() {
+    limparErroLoginTelegram();
+    const telefone = document.getElementById("telegram-input-telefone").value.trim();
+    if (!telefone) { mostrarErroLoginTelegram("Digite o número de telefone."); return; }
+    abrirEtapaLoginTelegram("carregando");
+    try {
+        const mod = await carregarTeleproto();
+        const credenciais = obterCredenciaisTelegram();
+        loginTelegramEmAndamento = criarLoginTelegram(mod, credenciais);
+        const { porApp } = await loginTelegramEmAndamento.enviarCodigo(telefone);
+        document.getElementById("telegram-texto-origem-codigo").textContent = porApp
+            ? "Veja o código no seu app do Telegram (em outro aparelho já logado)."
+            : "Veja o código no SMS que o Telegram acabou de enviar.";
+        document.getElementById("telegram-input-codigo").value = "";
+        abrirEtapaLoginTelegram("codigo");
+    } catch (e) {
+        abrirEtapaLoginTelegram("telefone");
+        mostrarErroLoginTelegram(erroTelegram(e));
+    }
+}
+
+async function telegramLoginConfirmarCodigo() {
+    limparErroLoginTelegram();
+    const codigo = document.getElementById("telegram-input-codigo").value.trim();
+    if (!codigo) { mostrarErroLoginTelegram("Digite o código."); return; }
+    abrirEtapaLoginTelegram("carregando");
+    try {
+        const resultado = await loginTelegramEmAndamento.confirmarCodigo(codigo);
+        if (resultado === "senha") {
+            document.getElementById("telegram-input-senha").value = "";
+            abrirEtapaLoginTelegram("senha");
+        } else {
+            await finalizarLoginTelegram();
+        }
+    } catch (e) {
+        abrirEtapaLoginTelegram("codigo");
+        mostrarErroLoginTelegram(erroTelegram(e));
+    }
+}
+
+async function telegramLoginConfirmarSenha() {
+    limparErroLoginTelegram();
+    const senha = document.getElementById("telegram-input-senha").value;
+    if (!senha) { mostrarErroLoginTelegram("Digite a senha."); return; }
+    abrirEtapaLoginTelegram("carregando");
+    try {
+        await loginTelegramEmAndamento.confirmarSenha(senha);
+        await finalizarLoginTelegram();
+    } catch (e) {
+        abrirEtapaLoginTelegram("senha");
+        mostrarErroLoginTelegram(erroTelegram(e));
+    }
+}
+
+async function finalizarLoginTelegram() {
+    const { sessao } = await loginTelegramEmAndamento.finalizar();
+    salvarSessaoTelegram(sessao);
+    loginTelegramEmAndamento = null;
+    telegramConectado = true;
+    document.getElementById("telegram-login-modal").classList.add("modal-oculto");
+    atualizarUiSincronizacaoTelegram();
+    executarSyncTelegram();
+}
+
+async function desconectarTelegramUi() {
+    if (!confirm("Desconectar o Telegram deste aparelho? A sincronização para de rodar aqui (os dados já sincronizados continuam na sua conta do Telegram).")) return;
+    const credenciais = obterCredenciaisTelegram();
+    const sessao = obterSessaoTelegram();
+    telegramConectado = false;
+    atualizarUiSincronizacaoTelegram();
+    limparSessaoTelegram();
+    if (credenciais && sessao) { try { await desconectarTelegram(credenciais, sessao); } catch (e) { console.error("Falha ao encerrar a sessão no Telegram:", e); } }
+}
+
+function sincronizarComTelegramAgora() {
+    clearTimeout(syncTelegramPendente);
+    return executarSyncTelegram();
 }
 
 // ============================================================

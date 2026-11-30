@@ -653,6 +653,21 @@
                 <button id="btn-sincronizar-midia-drive" class="oculto" onclick="sincronizarMidiaComDriveAgora()">🖼️ Sincronizar mídia</button>
                 <button id="btn-desconectar-drive" class="oculto" onclick="desconectarGoogleDrive()" style="background: var(--danger-color);">Desconectar</button>
             </div>
+            <hr style="margin: 16px 0; border-color: var(--border-color);">
+            <h3 style="margin-bottom: 8px;">Sincronização automática (Telegram)</h3>
+            <p style="color: var(--text-secondary); font-size: 0.85em; margin-top: 0;">
+                Alternativa ao Google Drive usando sua própria conta de Telegram: sincroniza missões, XP,
+                cards de revisão (com o log de revisões) e a Biblioteca — organização, posição de leitura
+                E os arquivos dos livros (o Telegram não tem o limite de 15GB do Drive). Tudo fica guardado
+                nas suas próprias "Mensagens Salvas" do Telegram, marcado e identificável — nada passa por
+                um servidor do RPG HARDCORE.
+            </p>
+            <p id="telegram-sync-status" style="font-weight: bold;">🔌 Desconectado</p>
+            <div class="form-group">
+                <button id="btn-conectar-telegram" onclick="abrirModalLoginTelegram()">✈️ Conectar Telegram</button>
+                <button id="btn-sincronizar-telegram-agora" class="oculto" onclick="sincronizarComTelegramAgora()">🔄 Sincronizar agora</button>
+                <button id="btn-desconectar-telegram" class="oculto" onclick="desconectarTelegramUi()" style="background: var(--danger-color);">Desconectar</button>
+            </div>
         </section>
 
     </main>
@@ -665,6 +680,73 @@
         📡 Uma versão mais nova foi sincronizada de outro aparelho.
         <button onclick="usarVersaoRemotaDrive()" style="margin-left: 8px;">Usar a versão nova</button>
         <button onclick="manterVersaoLocalDrive()" style="background: var(--text-secondary); margin-left: 4px;">Manter esta e sobrescrever</button>
+    </div>
+
+    <!-- Login do Telegram em etapas (ver criarLoginTelegram em script.js): credenciais -> telefone ->
+         código -> senha de duas etapas (só se a conta tiver). Cada etapa é um <div> escondido/mostrado
+         por abrirEtapaLoginTelegram() -- nunca mais de uma visível por vez. -->
+    <div id="telegram-login-modal" class="modal-oculto">
+        <div class="modal-content" style="max-width: 440px; text-align: left;">
+            <h2 style="text-align: center;">✈️ Conectar Telegram</h2>
+            <p id="telegram-login-erro" class="oculto" style="color: var(--danger-color); font-weight: bold;"></p>
+
+            <div id="telegram-etapa-credenciais">
+                <p style="color: var(--text-secondary); font-size: 0.85em;">
+                    Crie um api_id e api_hash grátis (uma vez só, pra esse aparelho) em
+                    <strong>my.telegram.org</strong> → API development tools.
+                </p>
+                <div class="form-group" style="flex-direction: column;">
+                    <input id="telegram-input-api-id" type="text" inputmode="numeric" placeholder="api_id (só números)">
+                    <input id="telegram-input-api-hash" type="text" placeholder="api_hash">
+                </div>
+                <div class="form-group" style="margin-top: 10px;">
+                    <button onclick="telegramLoginContinuarCredenciais()">Continuar</button>
+                    <button onclick="fecharModalLoginTelegram()" style="background: var(--text-secondary);">Cancelar</button>
+                </div>
+            </div>
+
+            <div id="telegram-etapa-telefone" class="oculto">
+                <p style="color: var(--text-secondary); font-size: 0.85em;">
+                    Número de Telegram no formato internacional (com código do país).
+                </p>
+                <div class="form-group">
+                    <input id="telegram-input-telefone" type="text" placeholder="+55 11 91234-5678">
+                </div>
+                <div class="form-group" style="margin-top: 10px;">
+                    <button onclick="telegramLoginEnviarCodigo()">Enviar código</button>
+                    <button onclick="fecharModalLoginTelegram()" style="background: var(--text-secondary);">Cancelar</button>
+                </div>
+            </div>
+
+            <div id="telegram-etapa-codigo" class="oculto">
+                <p id="telegram-texto-origem-codigo" style="color: var(--text-secondary); font-size: 0.85em;"></p>
+                <div class="form-group">
+                    <input id="telegram-input-codigo" type="text" inputmode="numeric" placeholder="Código">
+                </div>
+                <div class="form-group" style="margin-top: 10px;">
+                    <button onclick="telegramLoginConfirmarCodigo()">Confirmar</button>
+                    <button onclick="fecharModalLoginTelegram()" style="background: var(--text-secondary);">Cancelar</button>
+                </div>
+            </div>
+
+            <div id="telegram-etapa-senha" class="oculto">
+                <p style="color: var(--text-secondary); font-size: 0.85em;">
+                    Essa conta tem verificação em duas etapas. A senha é usada só para calcular a prova
+                    localmente (SRP) e nunca é enviada a lugar nenhum, nem para o Telegram.
+                </p>
+                <div class="form-group">
+                    <input id="telegram-input-senha" type="password" placeholder="Senha de duas etapas">
+                </div>
+                <div class="form-group" style="margin-top: 10px;">
+                    <button onclick="telegramLoginConfirmarSenha()">Confirmar</button>
+                    <button onclick="fecharModalLoginTelegram()" style="background: var(--text-secondary);">Cancelar</button>
+                </div>
+            </div>
+
+            <div id="telegram-etapa-carregando" class="oculto" style="text-align: center;">
+                <p>🔄 Conectando...</p>
+            </div>
+        </div>
     </div>
 
     <div id="level-up-modal" class="modal-oculto">
