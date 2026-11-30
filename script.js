@@ -5085,8 +5085,13 @@ function handleUploadLivros(event) {
             const titulo = arquivo.name.replace(/\.(pdf|epub|cbz|cbr|mobi|azw3|azw|txt|docx|djvu|djv)$/i, "");
 
             const finalizarAdicao = (dadosLivro) => {
-                salvarArquivoLivro(id, arrayBuffer).then(() => {
-                    dados.biblioteca.push(dadosLivro);
+                // NOVO: chaveConteudo identifica o MESMO livro entre aparelhos na sincronização via
+                // Telegram (ver seção própria) -- hash do título + tamanho do arquivo, não do id local
+                // (que é aleatório por aparelho). Calculado aqui (upload novo) e, pros livros que já
+                // existiam antes dessa função existir, pela migração em segundo plano (ver
+                // migrarChaveConteudoBiblioteca) assim que o app carrega.
+                Promise.all([salvarArquivoLivro(id, arrayBuffer), calcularChaveConteudoLivro(dadosLivro.titulo, arrayBuffer.byteLength)]).then(([, chaveConteudo]) => {
+                    dados.biblioteca.push({ ...dadosLivro, chaveConteudo });
                     processados++;
                     statusEl.innerText = `${processados}/${arquivos.length} livro(s) adicionado(s).`;
                     salvar();
@@ -6288,6 +6293,17 @@ function salvarProgressoLeituraAtual() {
     livro.paginaAtual = leitorPaginaAtual;
     livro.totalPaginas = obterTotalPaginasAtual();
     salvar();
+    agendarSincronizacaoPosicoesTelegram();
+}
+
+// NOVO: debounce PRÓPRIO e bem mais curto que o da sincronização geral (ver
+// SYNC_POSICOES_TELEGRAM_DEBOUNCE_MS) -- virar página não deveria esperar o mesmo tempo que uma
+// mudança de missão/card pra propagar entre aparelhos, e o documento de posições é pequeno o bastante
+// pra sincronizar com essa frequência sem pesar.
+function agendarSincronizacaoPosicoesTelegram() {
+    if (!obterCredenciaisTelegram() || !obterSessaoTelegram()) return;
+    clearTimeout(syncPosicoesTelegramPendente);
+    syncPosicoesTelegramPendente = setTimeout(executarSyncPosicoesTelegram, SYNC_POSICOES_TELEGRAM_DEBOUNCE_MS);
 }
 
 function fecharLeitor() {
@@ -7923,9 +7939,30 @@ async function escreverDocumentoMarcadoTelegram(api, tag, nomeArquivo, objeto, d
 // alternativo em JS puro pra esse caso.
 async function calcularChaveConteudoLivro(nome, tamanho) {
     const normalizado = nome.trim().normalize("NFC").toLowerCase().replace(/\s+/g, " ");
-    const dados = new TextEncoder().encode(`${normalizado}|${tamanho}`);
-    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", dados));
+    const dadosParaHash = new TextEncoder().encode(`${normalizado}|${tamanho}`);
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", dadosParaHash));
     return Array.from(digest.slice(0, 12), b => b.toString(16).padStart(2, "0")).join("");
+}
+
+// Migração em segundo plano: livros que já existiam ANTES de chaveConteudo existir não têm esse
+// campo -- calcula um por um (lendo o arquivo de cada no IndexedDB só pra saber o tamanho) e salva.
+// Chamada uma vez ao carregar o app (ver inicializarAppComSrsItems); não bloqueia nada -- os livros
+// sem chaveConteudo ainda funcionam normalmente pra leitura, só não entram na sincronização até essa
+// migração terminar (silenciosa, de propósito -- sem barra de progresso pra não incomodar à toa).
+async function migrarChaveConteudoBiblioteca() {
+    let mudou = false;
+    for (const livro of dados.biblioteca) {
+        if (livro.chaveConteudo) continue;
+        try {
+            const arrayBuffer = await carregarArquivoLivro(livro.id);
+            if (!arrayBuffer) continue; // arquivo sumiu do IndexedDB por algum motivo -- não trava a migração por isso
+            livro.chaveConteudo = await calcularChaveConteudoLivro(livro.titulo, arrayBuffer.byteLength);
+            mudou = true;
+        } catch (e) {
+            console.error(`Falha ao calcular chaveConteudo do livro "${livro.titulo}":`, e);
+        }
+    }
+    if (mudou) salvar();
 }
 
 // --- Arquivos dos livros: cada um numa mensagem própria, legenda com a marca + um JSON com
@@ -7987,7 +8024,12 @@ async function removerLivroNuvemTelegram(api, chaveConteudo) {
 // --- desmarcar de verdade, e um campo tocado por uma ação independente não podia ganhar de uma edição
 // --- de conteúdo mais recente só por compartilharem um timestamp de registro só). ---
 
-// Junta dois mapas {chave: {..., atualizadoEm}} — vale o item com atualizadoEm maior. Empate: "a" vence.
+// Junta dois mapas {chave: {..., atualizadoEm}} — vale o item com atualizadoEm maior. Empate: "a"
+// vence -- por convenção, quem chama passa o REMOTO como "a" (ver executarSyncTelegram/
+// executarSyncPosicoesTelegram): o caso de empate que importa de verdade é dois aparelhos
+// sincronizando uma categoria pela 1ª vez ao mesmo tempo, cada um com SEED_TELEGRAM (ver
+// agoraOuSeedTelegram) -- aí o que já estava na nuvem deveria vencer o default local de quem está
+// entrando agora, não o contrário (bug real encontrado testando esse cenário específico).
 function mergerPorChaveMaisRecente(a, b) {
     const out = { ...a };
     for (const [chave, item] of Object.entries(b)) {
@@ -8194,10 +8236,12 @@ function mergerSrsItems(mapaA, mapaB) {
 
 function estadoSyncTelegramPadrao() {
     return {
-        espelhoProgresso: { itens: {}, srsItens: {}, srsRevisoesLog: [], stats: {} },
-        hadChaves: { itens: [], srsItens: [] },
+        espelhoProgresso: { itens: {}, srsItens: {}, srsRevisoesLog: [], stats: {}, biblioteca: {} },
+        hadChaves: { itens: [], srsItens: [], biblioteca: [] },
         statsNoUltimoSync: { pontosAcumulados: 0, maestriaAcumulada: {} },
-        statsPublicado: { pontosAcumulados: { total: 0 }, maestriaAcumulada: {} }
+        statsPublicado: { pontosAcumulados: { total: 0 }, maestriaAcumulada: {} },
+        espelhoPosicoes: {},
+        hadChavesPosicoes: []
     };
 }
 function obterEstadoSyncTelegram() {
@@ -8274,6 +8318,34 @@ function aplicarSrsItemsSincronizados(srsFinalMapa) {
     srsItemsAlterado = true; // ver processarRevisaoSRS -- sem isso salvarDados() não gravaria a mudança no IndexedDB
 }
 
+function bibliotecaIguaisPorConteudo(a, b) {
+    return CAMPOS_ORGANIZACAO_BIBLIOTECA.every(c => JSON.stringify(a[c]) === JSON.stringify(b[c]));
+}
+// Só livros já migrados (com chaveConteudo -- ver migrarChaveConteudoBiblioteca) entram na
+// sincronização; os outros são pegos automaticamente numa passada futura, assim que migrarem.
+function arrayBibliotecaParaMapa(biblioteca) {
+    const mapa = {};
+    for (const livro of biblioteca) {
+        if (!livro.chaveConteudo) continue;
+        mapa[livro.chaveConteudo] = { ...selecionarCampos(livro, CAMPOS_ORGANIZACAO_BIBLIOTECA), chaveConteudo: livro.chaveConteudo, anotacoes: livro.anotacoes || [] };
+    }
+    return mapa;
+}
+// Aplica só nos livros que JÁ existem localmente -- o arquivo em si ainda não viaja pelo Telegram
+// (próxima etapa). Um livro conhecido só pela nuvem fica guardado no espelho (ver
+// executarSyncTelegram), pronto pra quando a transferência de arquivo existir, sem entrar incompleto
+// na Biblioteca por enquanto. Pelo mesmo motivo, nunca REMOVE um livro local por causa do que veio de
+// outro aparelho (a decisão de propagar exclusão é junto com o ciclo de vida do arquivo, não agora).
+function aplicarBibliotecaSincronizada(bibliotecaFinalMapa) {
+    for (const livro of dados.biblioteca) {
+        if (!livro.chaveConteudo) continue;
+        const sincronizado = bibliotecaFinalMapa[livro.chaveConteudo];
+        if (!sincronizado || sincronizado.removido) continue;
+        Object.assign(livro, selecionarCampos(sincronizado, CAMPOS_ORGANIZACAO_BIBLIOTECA));
+        livro.anotacoes = mapaParaArrayAnotacoes(sincronizado.anotacoes || {}, livro.anotacoes);
+    }
+}
+
 let sincronizandoTelegram = false;
 let syncTelegramPendente = null;
 const SYNC_TELEGRAM_DEBOUNCE_MS = 20000; // mesmo intervalo do Drive -- espera 20s sem mudança nova antes de sincronizar
@@ -8286,9 +8358,22 @@ function agendarSincronizacaoTelegram() {
     syncTelegramPendente = setTimeout(executarSyncTelegram, SYNC_TELEGRAM_DEBOUNCE_MS);
 }
 
+// NOVO: carimbo artificialmente antigo pra usar em vez de Date.now() na 1ª sincronização de uma
+// categoria (hadChaves ainda vazio) -- sem isso, o conteúdo local que esse aparelho já tinha ANTES de
+// nunca ter sincronizado essa categoria recebe um timestamp de "agora" (bem recente) só por estar
+// sincronizando agora, o que pode vencer, na hora do merge, um conteúdo de outro aparelho que é
+// realmente mais novo mas foi escrito um pouco ANTES (bug real encontrado testando o cenário de 2
+// aparelhos: o 2º aparelho a sincronizar pela 1ª vez "ganhava" com sua própria página antiga só por
+// carimbá-la com a hora atual). Mesma ideia do SEED do Alexandria -- qualquer timestamp de verdade
+// vindo da nuvem é sempre maior que isso, então o que já existe lá sempre vence o "nunca sincronizei
+// isso antes" deste aparelho.
+const SEED_TELEGRAM = 1;
+function agoraOuSeedTelegram(hadChaves, agora) { return (hadChaves && hadChaves.length > 0) ? agora : SEED_TELEGRAM; }
+
 // Uma passada de sincronização: missões + cards de SRS + log de revisões + XP/maestria (stats por
-// aparelho, por delta -- ver calcularContribuicaoPropriaPorDelta). Biblioteca/posições/arquivos dos
-// livros ainda não estão aqui (próxima etapa). Nunca roda em paralelo com ela mesma (sincronizandoTelegram).
+// aparelho, por delta -- ver calcularContribuicaoPropriaPorDelta) + organização/anotações da
+// Biblioteca. Os ARQUIVOS dos livros em si ainda não viajam pelo Telegram (próxima etapa). Nunca roda
+// em paralelo com ela mesma (sincronizandoTelegram).
 async function executarSyncTelegram() {
     if (sincronizandoTelegram) return;
     const credenciais = obterCredenciaisTelegram();
@@ -8303,17 +8388,17 @@ async function executarSyncTelegram() {
         const meuId = obterIdDispositivoSync();
         const estado = obterEstadoSyncTelegram();
 
-        const remoto = (await lerDocumentoMarcadoTelegram(api, TAG_PROGRESSO_TELEGRAM, ARQUIVO_PROGRESSO_TELEGRAM)) || { itens: {}, srsItens: {}, srsRevisoesLog: [], stats: {} };
+        const remoto = (await lerDocumentoMarcadoTelegram(api, TAG_PROGRESSO_TELEGRAM, ARQUIVO_PROGRESSO_TELEGRAM)) || { itens: {}, srsItens: {}, srsRevisoesLog: [], stats: {}, biblioteca: {} };
 
         // --- Itens (missões) ---
         const mapaItensAtual = arrayComIdParaMapa(dados.itens.map(itemParaSync));
-        const { doc: itensComMudancas } = calcularMudancasLocaisItens(estado.espelhoProgresso.itens || {}, mapaItensAtual, estado.hadChaves.itens || [], agora, itensIguaisPorConteudo);
-        const itensFinal = mergerItensMissao(itensComMudancas, remoto.itens || {});
+        const { doc: itensComMudancas } = calcularMudancasLocaisItens(estado.espelhoProgresso.itens || {}, mapaItensAtual, estado.hadChaves.itens || [], agoraOuSeedTelegram(estado.hadChaves.itens, agora), itensIguaisPorConteudo);
+        const itensFinal = mergerItensMissao(remoto.itens || {}, itensComMudancas);
 
         // --- Cards de SRS ---
         const mapaSrsAtual = arrayComIdParaMapa(dados.srsItems);
-        const { doc: srsComMudancas } = calcularMudancasLocaisSrsItems(estado.espelhoProgresso.srsItens || {}, mapaSrsAtual, estado.hadChaves.srsItens || [], agora);
-        const srsFinal = mergerSrsItems(srsComMudancas, remoto.srsItens || {});
+        const { doc: srsComMudancas } = calcularMudancasLocaisSrsItems(estado.espelhoProgresso.srsItens || {}, mapaSrsAtual, estado.hadChaves.srsItens || [], agoraOuSeedTelegram(estado.hadChaves.srsItens, agora));
+        const srsFinal = mergerSrsItems(remoto.srsItens || {}, srsComMudancas);
 
         // --- Log de revisões (histórico puro, só união) ---
         const logFinal = mergeLogsRevisao(dados.srsRevisoesLog || [], remoto.srsRevisoesLog || []);
@@ -8327,10 +8412,15 @@ async function executarSyncTelegram() {
         const pontosFinal = valorFinalComOutrosDispositivos(deltaPontos, statsFinal, meuId, s => s.pontosAcumulados).total;
         const maestriaFinal = valorFinalComOutrosDispositivos(deltaMaestria, statsFinal, meuId, s => s.maestriaAcumulada);
 
-        const progressoFinal = { itens: itensFinal, srsItens: srsFinal, srsRevisoesLog: logFinal, stats: statsFinal };
+        // --- Biblioteca (organização + anotações; arquivo em si não viaja aqui -- ver próxima etapa) ---
+        const mapaBibliotecaAtual = arrayBibliotecaParaMapa(dados.biblioteca);
+        const { doc: bibliotecaComMudancas } = calcularMudancasLocaisBiblioteca(estado.espelhoProgresso.biblioteca || {}, mapaBibliotecaAtual, estado.hadChaves.biblioteca || [], agoraOuSeedTelegram(estado.hadChaves.biblioteca, agora), bibliotecaIguaisPorConteudo);
+        const bibliotecaFinal = mergerBiblioteca(remoto.biblioteca || {}, bibliotecaComMudancas);
+
+        const progressoFinal = { itens: itensFinal, srsItens: srsFinal, srsRevisoesLog: logFinal, stats: statsFinal, biblioteca: bibliotecaFinal };
 
         if (JSON.stringify(progressoFinal) !== JSON.stringify(remoto)) {
-            await escreverDocumentoMarcadoTelegram(api, TAG_PROGRESSO_TELEGRAM, ARQUIVO_PROGRESSO_TELEGRAM, progressoFinal, "Progresso do RPG HARDCORE: missões, XP, cards de revisão");
+            await escreverDocumentoMarcadoTelegram(api, TAG_PROGRESSO_TELEGRAM, ARQUIVO_PROGRESSO_TELEGRAM, progressoFinal, "Progresso do RPG HARDCORE: missões, XP, cards de revisão e biblioteca");
         }
 
         // --- Aplica de volta em "dados" (sempre como dado puro -- nunca repete os efeitos colaterais
@@ -8340,10 +8430,12 @@ async function executarSyncTelegram() {
         dados.srsRevisoesLog = logFinal;
         dados.pontosAcumulados = pontosFinal;
         dados.maestriaAcumulada = maestriaFinal;
+        aplicarBibliotecaSincronizada(bibliotecaFinal);
 
         estado.espelhoProgresso = progressoFinal;
         estado.hadChaves.itens = Object.keys(itensFinal).filter(k => !itensFinal[k].removido);
         estado.hadChaves.srsItens = Object.keys(srsFinal).filter(k => !srsFinal[k].removido);
+        estado.hadChaves.biblioteca = Object.keys(bibliotecaFinal).filter(k => !bibliotecaFinal[k].removido);
         estado.statsNoUltimoSync = { pontosAcumulados: pontosFinal, maestriaAcumulada: maestriaFinal };
         estado.statsPublicado = { pontosAcumulados: deltaPontos, maestriaAcumulada: deltaMaestria };
         salvarEstadoSyncTelegram(estado);
@@ -8358,6 +8450,164 @@ async function executarSyncTelegram() {
         atualizarUiSincronizacaoTelegram();
     }
 }
+
+const TAG_POSICOES_TELEGRAM = "#spp_posicoes";
+const ARQUIVO_POSICOES_TELEGRAM = "spp-posicoes.json";
+let sincronizandoPosicoesTelegram = false;
+
+// Sincronização SEPARADA e leve da posição de leitura -- de propósito fora do documento "progresso"
+// (ver cabeçalho da seção): uma virada de página chama salvar() igual a qualquer outra mudança, e
+// subir o documento pesado (missões/cards/log/biblioteca) a cada página seria desperdício. Só os
+// livros já migrados (chaveConteudo) entram -- mesmo critério do resto da Biblioteca.
+async function executarSyncPosicoesTelegram() {
+    if (sincronizandoPosicoesTelegram) return;
+    const credenciais = obterCredenciaisTelegram();
+    const sessao = obterSessaoTelegram();
+    if (!credenciais || !sessao) return;
+    sincronizandoPosicoesTelegram = true;
+    try {
+        const mod = await carregarTeleproto();
+        const cliente = await obterClienteTelegramConectado(mod, credenciais, sessao);
+        const api = criarApiTelegram(mod, cliente);
+        const agora = Date.now();
+        const estado = obterEstadoSyncTelegram();
+
+        const remoto = (await lerDocumentoMarcadoTelegram(api, TAG_POSICOES_TELEGRAM, ARQUIVO_POSICOES_TELEGRAM)) || {};
+
+        const atual = {};
+        for (const livro of dados.biblioteca) {
+            if (!livro.chaveConteudo) continue;
+            atual[livro.chaveConteudo] = { pagina: livro.paginaAtual || 1 };
+        }
+        const { doc: comMudancas } = calcularMudancasLocais(estado.espelhoPosicoes || {}, atual, estado.hadChavesPosicoes || [], agoraOuSeedTelegram(estado.hadChavesPosicoes, agora), (a, b) => a.pagina === b.pagina);
+        const posicoesFinal = mergerPosicoesLeitura(remoto, comMudancas);
+
+        if (JSON.stringify(posicoesFinal) !== JSON.stringify(remoto)) {
+            await escreverDocumentoMarcadoTelegram(api, TAG_POSICOES_TELEGRAM, ARQUIVO_POSICOES_TELEGRAM, posicoesFinal, "Posições de leitura do RPG HARDCORE");
+        }
+
+        for (const livro of dados.biblioteca) {
+            if (!livro.chaveConteudo) continue;
+            const sincronizado = posicoesFinal[livro.chaveConteudo];
+            if (sincronizado && !sincronizado.removido) livro.paginaAtual = sincronizado.pagina;
+        }
+
+        estado.espelhoPosicoes = posicoesFinal;
+        estado.hadChavesPosicoes = Object.keys(posicoesFinal).filter(k => !posicoesFinal[k].removido);
+        salvarEstadoSyncTelegram(estado);
+        salvar();
+    } catch (e) {
+        console.error("Sincronização de posições com o Telegram falhou:", e);
+    } finally {
+        sincronizandoPosicoesTelegram = false;
+    }
+}
+
+let syncPosicoesTelegramPendente = null;
+const SYNC_POSICOES_TELEGRAM_DEBOUNCE_MS = 3000; // bem mais curto que o do progresso -- é um documento pequeno
+
+// Versão genérica de calcularMudancasLocaisItens/SrsItems: registros simples (sem campo-mapa nem
+// grupos independentes) -- usada pelas anotações da Biblioteca (cada uma é IMUTÁVEL depois de criada,
+// só existe adicionar/remover -- ver removerAnotacao -- então não corre risco de write-skew de campo).
+function calcularMudancasLocais(espelho, atual, hadChaves, agora, iguais) {
+    const doc = { ...espelho };
+    let mudou = false;
+    const hadSet = new Set(hadChaves);
+    for (const [chave, item] of Object.entries(atual)) {
+        const existente = doc[chave];
+        if (existente && !existente.removido && iguais(existente, item)) continue;
+        if (existente && !hadSet.has(chave) && !existente.removido) continue;
+        doc[chave] = { ...item, removido: false, atualizadoEm: agora };
+        mudou = true;
+    }
+    for (const chave of hadChaves) {
+        const existente = doc[chave];
+        if (!atual[chave] && existente && !existente.removido) {
+            doc[chave] = { ...existente, removido: true, atualizadoEm: agora };
+            mudou = true;
+        }
+    }
+    return { doc, mudou };
+}
+
+// --- Biblioteca: organização (título/prateleira/concluído) + anotações, chaveadas por chaveConteudo
+// --- (não o id local, aleatório por aparelho -- ver calcularChaveConteudoLivro). capaDataUrl é
+// --- excluído de propósito: é derivada do próprio arquivo (cada aparelho gera a sua ao baixar/abrir),
+// --- sincronizar o data: URI só infla o documento sem necessidade. ---
+const CAMPOS_ORGANIZACAO_BIBLIOTECA = ["titulo", "prateleira", "concluido", "dataConclusao", "tipo", "formatoMobi", "dataUpload"];
+
+function arrayAnotacoesParaMapa(anotacoes) {
+    const mapa = {};
+    for (const a of (anotacoes || [])) mapa[String(a.id)] = { ...a, removido: false };
+    return mapa;
+}
+// Anotações novas (vindas de outro aparelho) entram no INÍCIO -- mesma convenção de unshift usada ao
+// criar uma anotação localmente (ver adicionarAnotacao).
+function mapaParaArrayAnotacoes(mapa, ordemLocalAtual) {
+    const vistos = new Set();
+    const resultado = [];
+    for (const a of (ordemLocalAtual || [])) {
+        const chave = String(a.id);
+        vistos.add(chave);
+        const atualizado = mapa[chave];
+        if (atualizado && !atualizado.removido) resultado.push(atualizado);
+    }
+    const novas = Object.entries(mapa).filter(([chave, a]) => !vistos.has(chave) && !a.removido).map(([, a]) => a);
+    return [...novas, ...resultado];
+}
+const iguaisConteudoAnotacao = (a, b) => a.trecho === b.trecho && a.nota === b.nota && a.local === b.local;
+
+// "anotacoesHad" fica guardado DENTRO do espelho de cada livro (bookkeeping de sincronização, nunca
+// no dados.biblioteca ao vivo) pra saber quais anotações este aparelho já conhecia da última vez.
+function calcularMudancasLocaisBiblioteca(espelho, atual, hadChaves, agora, iguaisOrganizacao) {
+    const doc = { ...espelho };
+    let mudou = false;
+    const hadSet = new Set(hadChaves);
+
+    for (const [chave, livro] of Object.entries(atual)) {
+        const existente = doc[chave];
+        const anotacoesAtuais = arrayAnotacoesParaMapa(livro.anotacoes);
+        const { doc: anotacoesMescladas, mudou: anotacoesMudaram } = calcularMudancasLocais(
+            existente ? (existente.anotacoes || {}) : {}, anotacoesAtuais,
+            existente ? (existente.anotacoesHad || []) : [], agora, iguaisConteudoAnotacao
+        );
+        if (existente && !existente.removido && iguaisOrganizacao(existente, livro)) {
+            if (anotacoesMudaram) {
+                doc[chave] = { ...existente, anotacoes: anotacoesMescladas, anotacoesHad: Object.keys(anotacoesAtuais) };
+                mudou = true;
+            }
+            continue;
+        }
+        if (existente && !hadSet.has(chave) && !existente.removido) continue;
+        doc[chave] = { ...livro, anotacoes: anotacoesMescladas, anotacoesHad: Object.keys(anotacoesAtuais), removido: false, atualizadoEm: agora };
+        mudou = true;
+    }
+    for (const chave of hadChaves) {
+        const existente = doc[chave];
+        if (!atual[chave] && existente && !existente.removido) {
+            doc[chave] = { ...existente, removido: true, atualizadoEm: agora };
+            mudou = true;
+        }
+    }
+    return { doc, mudou };
+}
+
+function mergerBiblioteca(mapaA, mapaB) {
+    const out = {};
+    for (const chave of new Set([...Object.keys(mapaA), ...Object.keys(mapaB)])) {
+        const a = mapaA[chave], b = mapaB[chave];
+        if (a && !b) { out[chave] = a; continue; }
+        if (b && !a) { out[chave] = b; continue; }
+        const maisRecente = (b.atualizadoEm > a.atualizadoEm) ? b : a;
+        out[chave] = { ...maisRecente, anotacoes: mergerPorChaveMaisRecente(a.anotacoes || {}, b.anotacoes || {}) };
+    }
+    return out;
+}
+
+// Posições de leitura: documento separado e leve (atualiza a cada virada de página -- subir o
+// documento pesado de organização/anotações a cada página seria desperdício). Mapa simples
+// {chaveConteudo: {pagina, atualizadoEm}}, merge latest-wins direto.
+function mergerPosicoesLeitura(mapaA, mapaB) { return mergerPorChaveMaisRecente(mapaA, mapaB); }
 
 // --- UI: estado de conexão + modal de login em etapas ---
 
@@ -9283,6 +9533,10 @@ function inicializarAppComSrsItems() {
     // assíncrono, mas como idempotente/com cache, quando o usuário realmente chegar na tela de
     // revisão (bem depois de tudo acima rodar) ele já está pronto na enorme maioria das vezes.
     garantirSchedulerFSRS();
+
+    // NOVO: migração em segundo plano dos livros antigos sem chaveConteudo (ver
+    // migrarChaveConteudoBiblioteca) -- fire-and-forget, não atrasa nada acima.
+    migrarChaveConteudoBiblioteca();
 
     // NOVO: resetDiario()/verificarGameOver() são adiados até essa checagem resolver — nunca atrasam o
     // que já rodou acima (tema, calendário, timer, a 1ª atualizar()), só o cálculo de dano/game over em
