@@ -7825,13 +7825,45 @@ function criarLoginTelegram(mod, credenciais) {
 // --- Cliente conectado (compartilhado nesta aba -- reconecta se credenciais/sessão mudarem) ---
 
 let clienteTelegramCompartilhado = null; // { chave, cliente }
+// NOVO: avisa em tempo real quando OUTRO aparelho publica uma mudança (mensagem nova com a marca de
+// progresso ou de posições) -- o Telegram entrega pela conexão já aberta, igual a qualquer mensagem
+// nova (mesma ideia do watchConfig do Alexandria). "aoMudar" é chamado tanto pra mudanças de outro
+// aparelho quanto pro próprio upload deste (Saved Messages também entrega de volta pra quem mandou) --
+// sem problema: uma sincronização disparada por eco do próprio upload não acha nada de novo pra
+// mandar de novo (ver JSON.stringify(...) !== ... em executarSyncTelegram/executarSyncPosicoesTelegram),
+// então a cadeia para sozinha depois de 1 passada extra inofensiva, nunca em loop.
+function observarMudancasTelegram(mod, cliente, aoMudar) {
+    const filtro = new mod.NewMessage({});
+    const handler = (evento) => {
+        const legenda = (evento.message && evento.message.message) || "";
+        if (legenda.includes(TAG_PROGRESSO_TELEGRAM) || legenda.includes(TAG_POSICOES_TELEGRAM)) aoMudar();
+    };
+    cliente.addEventHandler(handler, filtro);
+    return () => cliente.removeEventHandler(handler, filtro);
+}
+
+let pararObservacaoTelegram = null;
+let syncTempoRealTelegramPendente = null;
+const SYNC_TEMPO_REAL_TELEGRAM_DEBOUNCE_MS = 2000; // pequeno -- só pra absorver rajadas de vários eventos seguidos
+
 async function obterClienteTelegramConectado(mod, credenciais, sessao) {
     const chave = credenciais.apiId + ":" + sessao;
     if (!clienteTelegramCompartilhado || clienteTelegramCompartilhado.chave !== chave) {
         if (clienteTelegramCompartilhado) await clienteTelegramCompartilhado.cliente.disconnect().catch(() => {});
+        if (pararObservacaoTelegram) { pararObservacaoTelegram(); pararObservacaoTelegram = null; }
         clienteTelegramCompartilhado = { chave, cliente: criarClienteTelegram(mod, credenciais, sessao) };
     }
-    if (!clienteTelegramCompartilhado.cliente.connected) await clienteTelegramCompartilhado.cliente.connect();
+    if (!clienteTelegramCompartilhado.cliente.connected) {
+        await clienteTelegramCompartilhado.cliente.connect();
+        // NOVO: só liga a observação quando a conexão é NOVA de verdade (não em toda chamada --
+        // a imensa maioria só reaproveita a conexão já aberta) -- evita registrar o mesmo handler
+        // mais de uma vez pra conexão corrente.
+        if (pararObservacaoTelegram) pararObservacaoTelegram();
+        pararObservacaoTelegram = observarMudancasTelegram(mod, clienteTelegramCompartilhado.cliente, () => {
+            clearTimeout(syncTempoRealTelegramPendente);
+            syncTempoRealTelegramPendente = setTimeout(() => { executarSyncTelegram(); executarSyncPosicoesTelegram(); }, SYNC_TEMPO_REAL_TELEGRAM_DEBOUNCE_MS);
+        });
+    }
     return clienteTelegramCompartilhado.cliente;
 }
 // Esquece a conexão atual (a próxima chamada reconecta) -- útil se uma chamada ficar presa depois de
@@ -7839,13 +7871,18 @@ async function obterClienteTelegramConectado(mod, credenciais, sessao) {
 async function descartarConexaoTelegram() {
     const antigo = clienteTelegramCompartilhado;
     clienteTelegramCompartilhado = null;
+    if (pararObservacaoTelegram) { pararObservacaoTelegram(); pararObservacaoTelegram = null; }
     if (antigo) await antigo.cliente.disconnect().catch(() => {});
 }
 async function desconectarTelegram(credenciais, sessao) {
     const mod = await carregarTeleproto();
     const cliente = await obterClienteTelegramConectado(mod, credenciais, sessao);
     try { await cliente.invoke(new mod.Api.auth.LogOut()); }
-    finally { await cliente.disconnect().catch(() => {}); clienteTelegramCompartilhado = null; }
+    finally {
+        await cliente.disconnect().catch(() => {});
+        clienteTelegramCompartilhado = null;
+        if (pararObservacaoTelegram) { pararObservacaoTelegram(); pararObservacaoTelegram = null; }
+    }
 }
 
 // --- Operações básicas sobre "Mensagens Salvas" (mesma forma do TgApi do Alexandria, simplificada:
@@ -8408,7 +8445,14 @@ async function executarSyncTelegram() {
         const maestriaAntesDoMerge = dados.maestriaAcumulada || {};
         const deltaPontos = calcularContribuicaoPropriaPorDelta({ total: pontosAntesDoMerge }, { total: estado.statsNoUltimoSync.pontosAcumulados || 0 }, estado.statsPublicado.pontosAcumulados || { total: 0 });
         const deltaMaestria = calcularContribuicaoPropriaPorDelta(maestriaAntesDoMerge, estado.statsNoUltimoSync.maestriaAcumulada || {}, estado.statsPublicado.maestriaAcumulada || {});
-        const statsFinal = mergerPorChaveMaisRecente(remoto.stats || {}, { [meuId]: { atualizadoEm: agora, pontosAcumulados: deltaPontos, maestriaAcumulada: deltaMaestria } });
+        // NOVO: sobrescreve a PRÓPRIA chave direto, sem passar por mergerPorChaveMaisRecente -- cada
+        // aparelho só escreve a própria chave, nunca disputa com a de outro, então comparar timestamp
+        // aqui não faz sentido e tem um bug real: numa sincronização rápida (2 sincronizações deste
+        // MESMO aparelho no mesmo milissegundo), o "agora" novo podia empatar com o atualizadoEm antigo
+        // já publicado por ele mesmo -- e ">" (não ">=") recusava a atualização, fazendo uma
+        // contribuição nova de XP desaparecer silenciosamente pros outros aparelhos (achado testando
+        // várias rodadas em sequência rápida).
+        const statsFinal = { ...(remoto.stats || {}), [meuId]: { atualizadoEm: agora, pontosAcumulados: deltaPontos, maestriaAcumulada: deltaMaestria } };
         const pontosFinal = valorFinalComOutrosDispositivos(deltaPontos, statsFinal, meuId, s => s.pontosAcumulados).total;
         const maestriaFinal = valorFinalComOutrosDispositivos(deltaMaestria, statsFinal, meuId, s => s.maestriaAcumulada);
 
@@ -8440,9 +8484,14 @@ async function executarSyncTelegram() {
         estado.statsPublicado = { pontosAcumulados: deltaPontos, maestriaAcumulada: deltaMaestria };
         salvarEstadoSyncTelegram(estado);
 
-        salvar();
+        // NOVO: marca o sucesso da sincronização ANTES de salvar()/atualizar() -- a sincronização em
+        // si (ler, mesclar, escrever, aplicar em "dados") já terminou de verdade neste ponto; o que
+        // salvar() faz depois (re-renderizar a tela) é uma preocupação separada, e uma falha ali (ex:
+        // uma biblioteca de gráfico que não carregou) não deveria fazer uma sincronização que
+        // funcionou perfeitamente aparecer como "falhou" no log/na UI.
         telegramConectado = true;
         telegramUltimaSincronizacaoEm = agora;
+        salvar();
     } catch (e) {
         console.error("Sincronização com o Telegram falhou:", e);
     } finally {
