@@ -749,6 +749,37 @@
         </div>
     </div>
 
+    <!-- Conflito de HP/streak/histórico diário entre aparelhos (ver executarSyncTelegram/
+         mostrarModalConflitoVitalTelegram em script.js): DIFERENTE do resto do progresso, que mescla
+         sozinho -- HP pode ter mudado de forma genuinamente diferente nos dois aparelhos, então aqui
+         SEMPRE bloqueia e pede pra escolher, nunca decide por conta própria. Sem botão de fechar/
+         cancelar de propósito -- só sai escolhendo um dos dois lados. -->
+    <div id="telegram-conflito-vital-modal" class="modal-oculto">
+        <div class="modal-content" style="max-width: 460px; text-align: left;">
+            <h2 style="text-align: center;">⚠️ HP/streak diferentes entre aparelhos</h2>
+            <p style="color: var(--text-secondary); font-size: 0.85em;">
+                Este aparelho e a nuvem (sincronizada de outro aparelho) têm valores diferentes de
+                HP/streak. Escolha qual versão vale — a outra será sobrescrita.
+            </p>
+            <div style="display: flex; gap: 10px; margin: 14px 0;">
+                <div style="flex: 1; border: 1px solid var(--border-color); border-radius: 8px; padding: 10px;">
+                    <strong>📱 Este aparelho</strong>
+                    <p id="conflito-vital-local-hp" style="margin: 6px 0 2px;"></p>
+                    <p id="conflito-vital-local-streak" style="margin: 2px 0;"></p>
+                </div>
+                <div style="flex: 1; border: 1px solid var(--border-color); border-radius: 8px; padding: 10px;">
+                    <strong>☁️ Nuvem</strong>
+                    <p id="conflito-vital-remoto-hp" style="margin: 6px 0 2px;"></p>
+                    <p id="conflito-vital-remoto-streak" style="margin: 2px 0;"></p>
+                </div>
+            </div>
+            <div class="form-group">
+                <button onclick="aplicarEscolhaConflitoVitalTelegram('local')">Usar este aparelho</button>
+                <button onclick="aplicarEscolhaConflitoVitalTelegram('remoto')" style="background: var(--text-secondary);">Usar a nuvem</button>
+            </div>
+        </div>
+    </div>
+
     <div id="level-up-modal" class="modal-oculto">
         <div class="modal-content">
             <span class="emoji">🎊</span>

@@ -383,6 +383,10 @@ function rodarResetDiarioEGameOverUmaVez() {
     // Um conflito pode ter aparecido durante a espera acima (a própria sincronização que acabou de
     // terminar pode ser a causa) — deixa o usuário decidir primeiro (banner já visível).
     if (dadosRemotosPendentesConflito) return;
+    // MESMO cuidado, agora pro conflito de HP/streak via Telegram (ver seção de sincronização com o
+    // Telegram, conflitoVitalPendenteTelegram) — nunca processa dano/game over em cima de um HP que
+    // ainda pode ser substituído pela escolha do usuário no modal de conflito.
+    if (conflitoVitalPendenteTelegram) return;
     resetDiarioEGameOverJaRodaram = true;
     // NOVO: se essa execução está rodando SEM uma comparação de verdade já confirmada com o Drive
     // nessa sessão (ex: o teto de espera acima estourou, ou o Drive nem tentou conectar ainda), o
@@ -8300,7 +8304,8 @@ function estadoSyncTelegramPadrao() {
         statsNoUltimoSync: { pontosAcumulados: 0, maestriaAcumulada: {}, danoChefoes: {} },
         statsPublicado: { pontosAcumulados: { total: 0 }, maestriaAcumulada: {}, danoChefoes: {} },
         espelhoPosicoes: {},
-        hadChavesPosicoes: []
+        hadChavesPosicoes: [],
+        espelhoVital: null
     };
 }
 function obterEstadoSyncTelegram() {
@@ -8582,12 +8587,60 @@ async function executarSyncTelegram() {
         const { doc: conquistasComMudancas } = calcularMudancasLocais(estado.espelhoProgresso.historicoConquistas || {}, mapaConquistasAtual, estado.hadChaves.historicoConquistas || [], agoraOuSeedTelegram(estado.hadChaves.historicoConquistas, agora), (a, b) => a.titulo === b.titulo && a.tipo === b.tipo && a.dataConclusao === b.dataConclusao);
         const conquistasFinal = mergerPorChaveMaisRecente(remoto.historicoConquistas || {}, conquistasComMudancas);
 
+        // --- HP/streak/histórico diário: NUNCA mescla sozinho quando os dois lados divergem do
+        // --- espelho -- ver comentário de vitalAtual/definirConflitoVitalPendenteTelegram. Se já
+        // --- existe um conflito pendente (o usuário ainda não escolheu), não toca em nada: republica
+        // --- exatamente o que já estava confirmado, até a escolha chegar.
+        const vitalLocalAgora = vitalAtual();
+        const espelhoVital = estado.espelhoProgresso.vital || null;
+        const vitalRemoto = remoto.vital || null;
+        let vitalFinal;
+        // Só true quando vitalFinal pode ser aplicado de volta em "dados" sem risco -- false sempre
+        // que um conflito foi mostrado/está pendente: nesses casos vitalFinal é só pra UPLOAD
+        // (preserva a nuvem como está), nunca pra sobrescrever o HP local sem o usuário ter escolhido.
+        let vitalSeguroParaAplicar = true;
+        if (vitalResolvidoRecentemente) {
+            // O usuário ACABOU de escolher um lado (ver aplicarEscolhaConflitoVitalTelegram) -- publica
+            // essa escolha sem reavaliar como um conflito novo. Reavaliar normalmente aqui compararia
+            // a escolha (que pode ser DIFERENTE dos dois lados que estavam em disputa, se a escolha foi
+            // "local" e o remoto ainda não tiver sido atualizado) contra o espelho ANTIGO (congelado de
+            // propósito enquanto o conflito esteve pendente) -- as duas pontas pareceriam "diferentes
+            // dele" e isso reacenderia o MESMO conflito que o usuário já tinha acabado de resolver.
+            vitalFinal = vitalLocalAgora;
+            vitalResolvidoRecentemente = false;
+        } else if (conflitoVitalPendenteTelegram) {
+            vitalFinal = vitalRemoto || espelhoVital || vitalLocalAgora;
+            vitalSeguroParaAplicar = false;
+        } else if (!espelhoVital) {
+            // 1ª sincronização de vital neste aparelho.
+            if (!vitalRemoto || vitalEhPristino(vitalLocalAgora)) {
+                vitalFinal = vitalRemoto || vitalLocalAgora; // nada pra perder -- adota a nuvem (ou publica a própria, se a nuvem também não tem nada ainda)
+            } else {
+                definirConflitoVitalPendenteTelegram(vitalLocalAgora, vitalRemoto);
+                vitalFinal = vitalRemoto; // preserva a nuvem como está -- não decide nada ainda
+                vitalSeguroParaAplicar = false;
+            }
+        } else {
+            const localMudou = !vitalIguais(vitalLocalAgora, espelhoVital);
+            const remotoMudou = vitalRemoto ? !vitalIguais(vitalRemoto, espelhoVital) : false;
+            if (localMudou && remotoMudou) {
+                definirConflitoVitalPendenteTelegram(vitalLocalAgora, vitalRemoto);
+                vitalFinal = vitalRemoto; // preserva a nuvem como está -- não decide nada ainda
+                vitalSeguroParaAplicar = false;
+            } else if (remotoMudou) {
+                vitalFinal = vitalRemoto; // só a nuvem mudou -- adota em silêncio, sem conflito de verdade
+            } else {
+                vitalFinal = vitalLocalAgora; // só este aparelho mudou (ou nada mudou em nenhum dos dois lados)
+            }
+        }
+
         const progressoFinal = {
             itens: itensFinal, srsItens: srsFinal, srsRevisoesLog: logFinal, stats: statsFinal, biblioteca: bibliotecaFinal,
             objetivos: objetivosFinal, recompensas: recompensasFinal, lembretes: lembretesFinal, historicoConquistas: conquistasFinal,
             chefoes: chefoesContentFinal,
             lancamentos: lancamentosFinal, metas: metasFinal, categoriasFinancas: categoriasFinal,
-            contasFixas: contasFixasFinal, orcamentos: orcamentosFinal, historicoInvestimentos: historicoInvestFinal
+            contasFixas: contasFixasFinal, orcamentos: orcamentosFinal, historicoInvestimentos: historicoInvestFinal,
+            vital: vitalFinal
         };
 
         if (JSON.stringify(progressoFinal) !== JSON.stringify(remoto)) {
@@ -8613,8 +8666,26 @@ async function executarSyncTelegram() {
         aplicarContasFixasSincronizadas(contasFixasFinal);
         dados.financas.orcamentos = mapaParaOrcamentos(orcamentosFinal);
         aplicarHistoricoInvestimentosSincronizado(historicoInvestFinal, dados.financas.investimentos.historico);
+        // Só aplica se NÃO tiver um conflito recém-detectado/pendente (ver vitalSeguroParaAplicar) --
+        // nunca sobrescreve o HP local sem o usuário ter escolhido no modal.
+        if (vitalSeguroParaAplicar) {
+            const hpAntesDoApply = dados.hp;
+            dados.hp = vitalFinal.hp;
+            dados.maxHp = vitalFinal.maxHp;
+            dados.streakAtual = vitalFinal.streakAtual;
+            dados.streakRecorde = vitalFinal.streakRecorde;
+            dados.historicoDiario = vitalFinal.historicoDiario;
+            dados.ultimaData = vitalFinal.ultimaData;
+            if (dados.hp !== hpAntesDoApply) verificarGameOver();
+        }
 
         estado.espelhoProgresso = progressoFinal;
+        // NUNCA avança o espelho de vital enquanto o conflito não for resolvido -- conflitoVitalPendenteTelegram
+        // é só em memória (não sobrevive a um reload), então se o espelho tivesse avançado pra vitalRemoto
+        // aqui, um reload no meio do conflito faria a PRÓXIMA sincronização achar que só o lado local
+        // mudou (já que o remoto bateria com o espelho "avançado") e resolver sozinho pra local, sem
+        // nunca ter perguntado. Mantém o espelho MESMO que estava antes até a escolha de verdade chegar.
+        if (!vitalSeguroParaAplicar) estado.espelhoProgresso.vital = espelhoVital;
         estado.hadChaves.itens = Object.keys(itensFinal).filter(k => !itensFinal[k].removido);
         estado.hadChaves.srsItens = Object.keys(srsFinal).filter(k => !srsFinal[k].removido);
         estado.hadChaves.biblioteca = Object.keys(bibliotecaFinal).filter(k => !bibliotecaFinal[k].removido);
@@ -8646,6 +8717,7 @@ async function executarSyncTelegram() {
     } finally {
         sincronizandoTelegram = false;
         atualizarUiSincronizacaoTelegram();
+        atualizarUiConflitoVitalTelegram();
     }
 }
 
@@ -9052,6 +9124,65 @@ function recalcularHistoricoInvestimentos(historico) {
 function aplicarHistoricoInvestimentosSincronizado(historicoFinalMapa, arrayLocalAtual) {
     const bruto = mapaParaArrayAnotacoes(historicoFinalMapa, arrayLocalAtual);
     dados.financas.investimentos.historico = recalcularHistoricoInvestimentos(bruto);
+}
+
+// --- HP/streak/histórico diário: ÚLTIMA categoria, mas DIFERENTE de todas as outras -- aqui não dá
+// --- pra somar (duas quedas de HP por missão perdida, uma por aparelho, são o MESMO evento real
+// --- contado 2x -- resetDiario roda localmente em CADA aparelho, não é uma contribuição nova a cada
+// --- vez, como XP ou dano de chefão) nem pra aceitar latest-wins sem risco real (um aparelho
+// --- sobrescreveria HP genuíno e diferente do outro sem ninguém perceber). Por isso NUNCA mescla
+// --- sozinho quando os dois lados mudaram desde o último espelho confirmado -- mostra um modal
+// --- BLOQUEANTE (mesmo espírito do aviso de conflito do Drive, ver avisarConflitoSincronizacaoDrive,
+// --- só que aqui o "documento" em disputa é só este pacotinho: as outras categorias continuam
+// --- mesclando normalmente mesmo com um conflito de HP pendente).
+function vitalAtual() {
+    return { hp: dados.hp, maxHp: dados.maxHp, streakAtual: dados.streakAtual || 0, streakRecorde: dados.streakRecorde || 0, historicoDiario: dados.historicoDiario || [], ultimaData: dados.ultimaData || null };
+}
+function vitalIguais(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
+// "Pristino" = aparelho novo que nunca foi jogado -- só nesse caso é seguro adotar a versão da nuvem
+// em silêncio na 1ª sincronização (não existe nada local de valor pra perder). Qualquer HP/streak já
+// diferente do estado inicial conta como histórico real, mesmo numa 1ª sincronização.
+function vitalEhPristino(v) { return v.hp === v.maxHp && v.streakAtual === 0 && (!v.historicoDiario || v.historicoDiario.length === 0); }
+
+// { local, remoto } -- enquanto não-null, nem aplica nem publica nenhum dos dois: mostra o modal e
+// espera a escolha. Dado puro de propósito (sem tocar no DOM aqui) -- ver atualizarUiConflitoVitalTelegram
+// pra renderização, mesma separação já usada em atualizarUiSincronizacaoTelegram.
+let conflitoVitalPendenteTelegram = null;
+// true por UMA sincronização, logo depois da escolha do usuário -- ver comentário no ponto de uso,
+// dentro de executarSyncTelegram.
+let vitalResolvidoRecentemente = false;
+
+function definirConflitoVitalPendenteTelegram(local, remoto) {
+    conflitoVitalPendenteTelegram = { local, remoto };
+}
+function atualizarUiConflitoVitalTelegram() {
+    const modal = document.getElementById("telegram-conflito-vital-modal");
+    if (!modal) return; // UI ainda não existe nessa página/versão
+    if (!conflitoVitalPendenteTelegram) { modal.classList.add("modal-oculto"); return; }
+    const { local, remoto } = conflitoVitalPendenteTelegram;
+    document.getElementById("conflito-vital-local-hp").innerText = `HP: ${local.hp} / ${local.maxHp}`;
+    document.getElementById("conflito-vital-local-streak").innerText = `Streak: ${local.streakAtual} (recorde: ${local.streakRecorde})`;
+    document.getElementById("conflito-vital-remoto-hp").innerText = `HP: ${remoto.hp} / ${remoto.maxHp}`;
+    document.getElementById("conflito-vital-remoto-streak").innerText = `Streak: ${remoto.streakAtual} (recorde: ${remoto.streakRecorde})`;
+    modal.classList.remove("modal-oculto");
+}
+// escolha: "local" (mantém este aparelho, sobrescreve a nuvem) ou "remoto" (adota a nuvem, sobrescreve este aparelho).
+function aplicarEscolhaConflitoVitalTelegram(escolha) {
+    if (!conflitoVitalPendenteTelegram) return;
+    const vencedor = escolha === "remoto" ? conflitoVitalPendenteTelegram.remoto : conflitoVitalPendenteTelegram.local;
+    dados.hp = vencedor.hp;
+    dados.maxHp = vencedor.maxHp;
+    dados.streakAtual = vencedor.streakAtual;
+    dados.streakRecorde = vencedor.streakRecorde;
+    dados.historicoDiario = vencedor.historicoDiario;
+    dados.ultimaData = vencedor.ultimaData;
+    conflitoVitalPendenteTelegram = null;
+    vitalResolvidoRecentemente = true;
+    atualizarUiConflitoVitalTelegram();
+    salvar();
+    verificarGameOver();
+    rodarResetDiarioEGameOverUmaVez(); // destrava, se tinha ficado represado esperando essa escolha
+    agendarSincronizacaoTelegram(); // publica a escolha pra nuvem (e pros outros aparelhos)
 }
 
 // Posições de leitura: documento separado e leve (atualiza a cada virada de página -- subir o
