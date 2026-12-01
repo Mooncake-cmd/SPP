@@ -5,6 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>RPG HARDCORE</title>
     <link rel="icon" type="image/svg+xml" href="favicon.svg">
+    <!-- PWA/TWA (ver manifest.json e a seção "análise de viabilidade: apk via TWA") -- icon-192/512
+         servem o launcher do Android, theme-color colore a barra de status/splash. -->
+    <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#4caf50">
+    <link rel="apple-touch-icon" href="icon-192.png">
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.5.1"></script>
     <!-- pdf.js 3.x nunca recebeu correção pra CVE-2024-4367 (execução de JS arbitrário via PDF malicioso);
          a versão corrigida (4.2.67+) só existe como módulo ES, por isso o import abaixo em vez de <script src>. -->
@@ -1014,5 +1019,12 @@
          definiu window.pdfjsLib antes deste script começar (módulos e scripts com defer entram
          na mesma fila de execução, na ordem em que aparecem no documento). -->
     <script src="script.js" defer></script>
+    <!-- Registra o service worker (ver sw.js) -- só pra resiliência offline do shell/instalação como
+         PWA; nunca bloqueia o carregamento nem falha visivelmente se o navegador não suportar. -->
+    <script>
+        if ("serviceWorker" in navigator) {
+            window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
+        }
+    </script>
 </body>
 </html>
