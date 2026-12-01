@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 31+. Mesma exclusão de backup_rules.xml (ver lá), cobrindo tanto backup na nuvem
+     quanto transferência direta aparelho a aparelho: os dois caminhos copiariam a sessão MTProto
+     viva se não forem explicitamente excluídos. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" path="app_webview/" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" path="app_webview/" />
+    </device-transfer>
+</data-extraction-rules>

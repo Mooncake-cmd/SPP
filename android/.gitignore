@@ -1,0 +1,18 @@
+*.iml
+.gradle/
+local.properties
+.idea/
+.DS_Store
+build/
+captures/
+.externalNativeBuild/
+.cxx/
+*.keystore
+*.jks
+!debug.keystore
+
+# Staged pela task copySyncEngineAssets (sync-bridge/build.gradle.kts) -- fonte de verdade é a raiz
+# do repo (../../sync-engine.js, ../../teleproto/), nunca commitar a cópia. host.html/bridge.js NA
+# MESMA pasta são código-fonte do app de verdade (escritos à mão) e continuam versionados.
+sync-bridge/src/main/assets/sync/sync-engine.js
+sync-bridge/src/main/assets/sync/teleproto/

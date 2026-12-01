@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android ≤30 (fullBackupContent). Exclui o diretório de dados da WebView (app_webview) do
+     backup automático: é onde sync-engine.js guarda a string de sessão MTProto do Telegram (ver
+     plano §2.4), uma credencial viva que nunca deveria ir pro backup na nuvem do usuário. -->
+<full-backup-content>
+    <exclude domain="root" path="app_webview/" />
+</full-backup-content>

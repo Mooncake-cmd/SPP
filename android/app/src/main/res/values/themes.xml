@@ -1,0 +1,6 @@
+<resources>
+    <!-- Só o mínimo pro splash/janela inicial antes do Compose assumir; toda a teorização de
+         tema/cor real é feita em Compose (ver ui/theme/Theme.kt), não aqui. Tema da plataforma
+         (não depende de com.google.android.material), já que o app é 100% Compose/Material3. -->
+    <style name="Theme.RpgHardcore" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>
