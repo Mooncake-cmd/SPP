@@ -193,6 +193,20 @@ function hojeISO() {
 // quando algo de fato mudou (srsItemsAlterado), já que o array pode ser grande e salvar() roda a
 // cada ação do app inteiro (RPG, finanças etc.), não só quando o SRS muda. A gravação no IndexedDB é
 // "fire-and-forget": salvarDados() continua totalmente síncrono pra quem chama, igual antes.
+// Identifica de qual aparelho veio a última mudança (usado tanto pelo _syncMeta do Drive, abaixo,
+// quanto como `meuId` da sincronização via Telegram -- ver carregarSyncEngine/executarSyncTelegram
+// mais abaixo; fica AQUI, síncrono, em vez de em sync-engine.js, porque salvarDados() precisa dele em
+// TODA chamada, de forma síncrona, sem poder esperar um import() dinâmico) -- não é PII, é só um UUID
+// aleatório sem ligação com o usuário.
+function obterIdDispositivoSync() {
+    let id = localStorage.getItem("spp_dispositivo_id");
+    if (!id) {
+        id = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        localStorage.setItem("spp_dispositivo_id", id);
+    }
+    return id;
+}
+
 let srsItemsAlterado = false;
 function salvarDados() {
     // NOVO: timestamp de "última mudança local" (ver "SINCRONIZAÇÃO COM GOOGLE DRIVE" mais abaixo) —
@@ -5069,7 +5083,7 @@ function handleUploadLivros(event) {
                 // (que é aleatório por aparelho). Calculado aqui (upload novo) e, pros livros que já
                 // existiam antes dessa função existir, pela migração em segundo plano (ver
                 // migrarChaveConteudoBiblioteca) assim que o app carrega.
-                Promise.all([salvarArquivoLivro(id, arrayBuffer), calcularChaveConteudoLivro(dadosLivro.titulo, arrayBuffer.byteLength)]).then(([, chaveConteudo]) => {
+                Promise.all([salvarArquivoLivro(id, arrayBuffer), carregarSyncEngine().then(se => se.calcularChaveConteudoLivro(dadosLivro.titulo, arrayBuffer.byteLength))]).then(([, chaveConteudo]) => {
                     dados.biblioteca.push({ ...dadosLivro, chaveConteudo });
                     processados++;
                     statusEl.innerText = `${processados}/${arquivos.length} livro(s) adicionado(s).`;
@@ -6280,9 +6294,11 @@ function salvarProgressoLeituraAtual() {
 // mudança de missão/card pra propagar entre aparelhos, e o documento de posições é pequeno o bastante
 // pra sincronizar com essa frequência sem pesar.
 function agendarSincronizacaoPosicoesTelegram() {
-    if (!obterCredenciaisTelegram() || !obterSessaoTelegram()) return;
-    clearTimeout(syncPosicoesTelegramPendente);
-    syncPosicoesTelegramPendente = setTimeout(executarSyncPosicoesTelegram, SYNC_POSICOES_TELEGRAM_DEBOUNCE_MS);
+    carregarSyncEngine().then(se => {
+        if (!se.obterCredenciaisTelegram() || !se.obterSessaoTelegram()) return;
+        clearTimeout(syncPosicoesTelegramPendente);
+        syncPosicoesTelegramPendente = setTimeout(executarSyncPosicoesTelegram, SYNC_POSICOES_TELEGRAM_DEBOUNCE_MS);
+    });
 }
 
 function fecharLeitor() {
@@ -7675,289 +7691,19 @@ function importarBackupComLivros(arquivo) {
 // lá), sem nada do que o Alexandria tem e o RPG HARDCORE não usa (grupos, tópicos, vídeos, mensagens
 // patrocinadas): aqui é sempre a conversa "Mensagens Salvas" (Saved Messages) da própria conta.
 //
-// Biblioteca usada: teleproto (fork mantido do GramJS — ver teleproto/LICENSE), vendorizada e
-// empacotada num arquivo ESM só (teleproto/teleproto.min.js), carregada sob demanda com import()
-// dinâmico (mesmo padrão do djvu-rs/libarchive — ver carregarBibliotecaCbr/promiseDjvuRs) — ninguém
-// que não usa a sincronização paga o custo de carregar ~1,5MB de biblioteca de MTProto.
+// A lógica de verdade (transporte MTProto, merge por categoria, orquestração de uma passada de
+// sincronização) mora em sync-engine.js (módulo compartilhado com o app Android — ver CLAUDE.md/
+// android/), carregado sob demanda com import() dinâmico, mesmo padrão já usado pro resto das
+// bibliotecas pesadas (djvu-rs/libarchive/mobi-parser/teleproto). O que fica AQUI é só a fronteira de
+// aplicar o resultado mesclado em "dados"/DOM — nunca lógica de merge nova.
 //
-// O que sincroniza (documentos marcados com uma legenda fixa numa mensagem só — a mais recente
-// substitui a(s) anterior(es), igual ao Alexandria — ver lerDocumentoMarcadoTelegram/
-// escreverDocumentoMarcadoTelegram): "progresso" (missões + cards de SRS + log de revisões +
-// XP/maestria/estatísticas + organização da biblioteca) e "posições" (só a página atual de cada
-// livro — documento separado de propósito, porque muda a cada virada de página, e subir o documento
-// pesado inteiro a cada página seria desperdício — ver seção de design/merge). Os ARQUIVOS dos livros
-// vão cada um em sua própria mensagem, identificados por chaveConteudo (ver Biblioteca).
-//
-// Credenciais (api_id/api_hash de my.telegram.org, criadas uma vez pelo usuário) e a sessão de login
-// (gerada ao entrar) ficam só no localStorage DESTE aparelho — nunca passam pelo documento
-// sincronizado (são o que permite conectar ao Telegram pra buscar o documento, não dá pra guardar
-// "dentro" dele). A senha de duas etapas, quando a conta tem uma, nunca é enviada nem pra este app
-// nem pro Telegram: teleproto calcula a prova SRP localmente (ver Password.js no pacote teleproto,
-// função computeCheck) — confirmado lendo o código-fonte antes de usar, não só documentação.
+// Credenciais (api_id/api_hash de my.telegram.org) e a sessão de login ficam só no localStorage DESTE
+// aparelho (ver sync-engine.js) — nunca passam pelo documento sincronizado.
 
-let promiseTeleproto = null;
-function carregarTeleproto() {
-    if (!promiseTeleproto) promiseTeleproto = import("./teleproto/teleproto.min.js");
-    return promiseTeleproto;
-}
-
-// --- Credenciais e sessão (armazenamento local, por aparelho — nunca sincronizado, ver acima) ---
-
-function obterCredenciaisTelegram() {
-    try {
-        const bruto = localStorage.getItem("spp_telegram_credenciais");
-        if (!bruto) return null;
-        const c = JSON.parse(bruto);
-        if (!c.apiId || !c.apiHash) return null;
-        return c;
-    } catch { return null; }
-}
-function salvarCredenciaisTelegram(apiId, apiHash) {
-    localStorage.setItem("spp_telegram_credenciais", JSON.stringify({ apiId: parseInt(apiId), apiHash: String(apiHash).trim() }));
-}
-function obterSessaoTelegram() { return localStorage.getItem("spp_telegram_sessao") || ""; }
-function salvarSessaoTelegram(sessao) { localStorage.setItem("spp_telegram_sessao", sessao); }
-function limparSessaoTelegram() { localStorage.removeItem("spp_telegram_sessao"); }
-
-// Como este aparelho aparece em Telegram → Configurações → Dispositivos (mesma ideia do Alexandria,
-// adaptada: sem número de versão porque o RPG HARDCORE não tem build/empacotamento).
-function infoDispositivoTelegram() {
-    const ua = navigator.userAgent;
-    const navegador = /Edg\//.test(ua) ? "Edge" : /OPR\//.test(ua) ? "Opera" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "navegador";
-    const win = /Windows NT (\d+\.\d+)/.exec(ua);
-    const mapaWin = { "6.1": "7", "6.2": "8", "6.3": "8.1", "10.0": "10/11" };
-    const sistema = win ? `Windows ${mapaWin[win[1]] || win[1]}` : /Android/.test(ua) ? "Android" : /iPhone|iPad/.test(ua) ? "iOS" : /Mac OS X/.test(ua) ? "macOS" : /Linux/.test(ua) ? "Linux" : "Web";
-    const tipo = /Android|iPhone|iPad|Mobile/.test(ua) ? "celular" : "computador";
-    return { model: `RPG HARDCORE · ${tipo} (${navegador} no ${sistema})`, system: sistema, version: "site" };
-}
-
-function criarClienteTelegram(mod, credenciais, sessao) {
-    const info = infoDispositivoTelegram();
-    const cliente = new mod.TelegramClient(new mod.StringSession(sessao || ""), credenciais.apiId, credenciais.apiHash, {
-        connectionRetries: 3,
-        floodSleepThreshold: 300, // espera quietamente quando o Telegram pede (FLOOD_WAIT) em vez de insistir
-        deviceModel: info.model,
-        systemVersion: info.system,
-        appVersion: info.version,
-        langCode: "pt",
-        useWSS: true
-    });
-    cliente.setParseMode(undefined); // legendas em texto puro -- as marcas usam "_" (ex: #spp_progresso)
-    return cliente;
-}
-
-// Traduz o erro cru do Telegram (ex: PHONE_CODE_INVALID) pra uma mensagem legível.
-function erroTelegram(e) {
-    const codigo = (e && e.errorMessage) || (e instanceof Error ? e.message : String(e));
-    if (/PHONE_NUMBER_INVALID/.test(codigo)) return "Número inválido. Use o formato internacional, com código do país e DDD (ex: +55...).";
-    if (/PHONE_CODE_INVALID|PHONE_CODE_EMPTY/.test(codigo)) return "Código incorreto.";
-    if (/PHONE_CODE_EXPIRED/.test(codigo)) return "O código venceu. Peça outro.";
-    if (/PASSWORD_HASH_INVALID/.test(codigo)) return "Senha de duas etapas incorreta.";
-    if (/API_ID_INVALID|API_ID_PUBLISHED_FLOOD/.test(codigo)) return "api_id ou api_hash inválidos. Confira em my.telegram.org.";
-    if (/FLOOD_WAIT/.test(codigo)) return "O Telegram pediu para esperar um pouco antes de tentar de novo.";
-    if (/AUTH_KEY_UNREGISTERED|SESSION_REVOKED|USER_DEACTIVATED/.test(codigo)) return "A sessão do Telegram foi encerrada. Entre de novo.";
-    return `O Telegram respondeu: ${codigo}`;
-}
-
-// --- Login em etapas: telefone -> código -> (senha de duas etapas, só se a conta tiver) ---
-
-function criarLoginTelegram(mod, credenciais) {
-    const cliente = criarClienteTelegram(mod, credenciais, "");
-    let telefone = "";
-    let hashCodigoTelefone = "";
-    return {
-        async enviarCodigo(telefoneDigitado) {
-            await cliente.connect();
-            telefone = telefoneDigitado.replace(/[^\d+]/g, "");
-            const resultado = await cliente.sendCode(credenciais, telefone);
-            hashCodigoTelefone = resultado.phoneCodeHash;
-            return { porApp: !!resultado.isCodeViaApp }; // teleproto informa se o código vem pelo próprio Telegram ou por SMS
-        },
-        // 'ok' = entrou; 'senha' = a conta tem senha de duas etapas (chamar confirmarSenha a seguir).
-        async confirmarCodigo(codigo) {
-            try {
-                const resultado = await cliente.invoke(new mod.Api.auth.SignIn({ phoneNumber: telefone, phoneCodeHash: hashCodigoTelefone, phoneCode: codigo.trim() }));
-                if (resultado instanceof mod.Api.auth.AuthorizationSignUpRequired) throw new Error("Este número não tem conta no Telegram.");
-                return "ok";
-            } catch (e) {
-                if (e && e.errorMessage === "SESSION_PASSWORD_NEEDED") return "senha";
-                throw e;
-            }
-        },
-        async confirmarSenha(senha) {
-            let falhou = null;
-            await cliente.signInWithPassword(credenciais, { password: async () => senha, onError: async (e) => { falhou = e; return true; } });
-            if (falhou) throw falhou;
-        },
-        async finalizar() {
-            const eu = await cliente.getMe();
-            const nome = [eu.firstName, eu.lastName].filter(Boolean).join(" ") || eu.username || "Telegram";
-            const sessao = cliente.session.save();
-            await cliente.disconnect();
-            return { sessao, nome };
-        },
-        // Pra fechar a conexão sem completar o login (ex: usuário cancelou o modal no meio do fluxo).
-        async cancelar() { await cliente.disconnect().catch(() => {}); }
-    };
-}
-
-// --- Cliente conectado (compartilhado nesta aba -- reconecta se credenciais/sessão mudarem) ---
-
-let clienteTelegramCompartilhado = null; // { chave, cliente }
-// NOVO: avisa em tempo real quando OUTRO aparelho publica uma mudança (mensagem nova com a marca de
-// progresso ou de posições) -- o Telegram entrega pela conexão já aberta, igual a qualquer mensagem
-// nova (mesma ideia do watchConfig do Alexandria). "aoMudar" é chamado tanto pra mudanças de outro
-// aparelho quanto pro próprio upload deste (Saved Messages também entrega de volta pra quem mandou) --
-// sem problema: uma sincronização disparada por eco do próprio upload não acha nada de novo pra
-// mandar de novo (ver JSON.stringify(...) !== ... em executarSyncTelegram/executarSyncPosicoesTelegram),
-// então a cadeia para sozinha depois de 1 passada extra inofensiva, nunca em loop.
-function observarMudancasTelegram(mod, cliente, aoMudar) {
-    const filtro = new mod.NewMessage({});
-    const handler = (evento) => {
-        const legenda = (evento.message && evento.message.message) || "";
-        if (legenda.includes(TAG_PROGRESSO_TELEGRAM) || legenda.includes(TAG_POSICOES_TELEGRAM)) aoMudar();
-    };
-    cliente.addEventHandler(handler, filtro);
-    return () => cliente.removeEventHandler(handler, filtro);
-}
-
-let pararObservacaoTelegram = null;
-let syncTempoRealTelegramPendente = null;
-const SYNC_TEMPO_REAL_TELEGRAM_DEBOUNCE_MS = 2000; // pequeno -- só pra absorver rajadas de vários eventos seguidos
-
-async function obterClienteTelegramConectado(mod, credenciais, sessao) {
-    const chave = credenciais.apiId + ":" + sessao;
-    if (!clienteTelegramCompartilhado || clienteTelegramCompartilhado.chave !== chave) {
-        if (clienteTelegramCompartilhado) await clienteTelegramCompartilhado.cliente.disconnect().catch(() => {});
-        if (pararObservacaoTelegram) { pararObservacaoTelegram(); pararObservacaoTelegram = null; }
-        clienteTelegramCompartilhado = { chave, cliente: criarClienteTelegram(mod, credenciais, sessao) };
-    }
-    if (!clienteTelegramCompartilhado.cliente.connected) {
-        await clienteTelegramCompartilhado.cliente.connect();
-        // NOVO: só liga a observação quando a conexão é NOVA de verdade (não em toda chamada --
-        // a imensa maioria só reaproveita a conexão já aberta) -- evita registrar o mesmo handler
-        // mais de uma vez pra conexão corrente.
-        if (pararObservacaoTelegram) pararObservacaoTelegram();
-        pararObservacaoTelegram = observarMudancasTelegram(mod, clienteTelegramCompartilhado.cliente, () => {
-            clearTimeout(syncTempoRealTelegramPendente);
-            syncTempoRealTelegramPendente = setTimeout(() => { executarSyncTelegram(); executarSyncPosicoesTelegram(); }, SYNC_TEMPO_REAL_TELEGRAM_DEBOUNCE_MS);
-        });
-    }
-    return clienteTelegramCompartilhado.cliente;
-}
-// Esquece a conexão atual (a próxima chamada reconecta) -- útil se uma chamada ficar presa depois de
-// uma queda de rede (a biblioteca, por padrão, pode esperar pra sempre numa conexão morta).
-async function descartarConexaoTelegram() {
-    const antigo = clienteTelegramCompartilhado;
-    clienteTelegramCompartilhado = null;
-    if (pararObservacaoTelegram) { pararObservacaoTelegram(); pararObservacaoTelegram = null; }
-    if (antigo) await antigo.cliente.disconnect().catch(() => {});
-}
-async function desconectarTelegram(credenciais, sessao) {
-    const mod = await carregarTeleproto();
-    const cliente = await obterClienteTelegramConectado(mod, credenciais, sessao);
-    try { await cliente.invoke(new mod.Api.auth.LogOut()); }
-    finally {
-        await cliente.disconnect().catch(() => {});
-        clienteTelegramCompartilhado = null;
-        if (pararObservacaoTelegram) { pararObservacaoTelegram(); pararObservacaoTelegram = null; }
-    }
-}
-
-// --- Operações básicas sobre "Mensagens Salvas" (mesma forma do TgApi do Alexandria, simplificada:
-// --- sempre a própria conta, nunca um grupo -- search/upload/download/remove). ---
-
-function numeroDeTelegram(valor) { return typeof valor === "number" ? valor : Number((valor && valor.toString()) || 0); }
-
-function mensagemTelegramParaObjeto(mod, m) {
-    const documento = (m.media instanceof mod.Api.MessageMediaDocument && m.media.document instanceof mod.Api.Document) ? m.media.document : null;
-    const nomeArquivo = documento && documento.attributes.find(a => a instanceof mod.Api.DocumentAttributeFilename);
-    return {
-        id: m.id,
-        legenda: m.message || "",
-        nomeArquivo: nomeArquivo ? nomeArquivo.fileName : undefined,
-        tamanho: documento ? numeroDeTelegram(documento.size) : undefined,
-        data: m.date // segundos desde 1970, como o Telegram manda
-    };
-}
-
-// api: { search(tag), files(limit), upload(nome, bytes, legenda, onProgresso), download(id, onProgresso), remove(ids) }
-function criarApiTelegram(mod, cliente) {
-    const peer = "me";
-    return {
-        async search(tag) {
-            const mensagens = await cliente.getMessages(peer, { search: tag, limit: 1000 });
-            return mensagens.filter(m => m instanceof mod.Api.Message).map(m => mensagemTelegramParaObjeto(mod, m));
-        },
-        async files(limit = 200) {
-            const mensagens = await cliente.getMessages(peer, { filter: new mod.Api.InputMessagesFilterDocument(), limit });
-            return mensagens.filter(m => m instanceof mod.Api.Message).map(m => mensagemTelegramParaObjeto(mod, m));
-        },
-        async upload(nome, bytes, legenda, onProgresso) {
-            // NOVO: a teleproto/GramJS, sozinha, trata arquivos acima de 20MB como caminho no disco (só
-            // existe no Node) e falha com "Either one of `buffer` or `filePath` should be specified".
-            // Passar maxBufferSize no tamanho do próprio arquivo força ela a ler da memória (confirmado
-            // no mesmo comentário do Alexandria, que já tinha batido nesse problema).
-            const arquivo = new mod.CustomFile(nome, bytes.byteLength, "", mod.Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
-            const enviado = await cliente.uploadFile({ file: arquivo, workers: 1, maxBufferSize: bytes.byteLength + 1, onProgress: p => onProgresso && onProgresso(p) });
-            const mensagem = await cliente.sendFile(peer, { file: enviado, caption: legenda, forceDocument: true });
-            return mensagemTelegramParaObjeto(mod, mensagem);
-        },
-        async download(idMensagem, onProgresso) {
-            const [mensagem] = await cliente.getMessages(peer, { ids: idMensagem });
-            if (!mensagem) throw new Error("A mensagem não foi encontrada no Telegram (pode ter sido apagada em outro aparelho).");
-            const dados = await cliente.downloadMedia(mensagem, {
-                progressCallback: (feito, total) => { if (onProgresso) { const t = numeroDeTelegram(total); onProgresso(t ? numeroDeTelegram(feito) / t : 0); } }
-            });
-            if (!dados || typeof dados === "string") throw new Error("O Telegram não devolveu o arquivo.");
-            return new Uint8Array(dados.buffer, dados.byteOffset, dados.byteLength);
-        },
-        async remove(ids) { await cliente.deleteMessages(peer, ids, { revoke: true }); }
-    };
-}
-
-// --- Documento marcado (JSON genérico numa mensagem só, achado pela legenda -- mesmo padrão do
-// --- readConfig/writeConfig do Alexandria, generalizado pra servir tanto o doc de progresso quanto o
-// --- de posições). A busca por texto do Telegram pode demorar a enxergar uma mensagem recém-enviada;
-// --- por isso os arquivos recentes (files) também são olhados, não só search. ---
-
-async function mensagensDocumentoMarcado(api, tag, nomeArquivo) {
-    const [achadas, recentes] = await Promise.all([api.search(tag), api.files(100)]);
-    const vistas = new Set();
-    return [...achadas, ...recentes]
-        .filter(m => m.legenda.includes(tag) && (!m.nomeArquivo || m.nomeArquivo === nomeArquivo) && !vistas.has(m.id) && vistas.add(m.id))
-        .sort((a, b) => b.data - a.data || b.id - a.id);
-}
-
-// Lê o documento (objeto JS já parseado) ou null se nunca foi gravado.
-async function lerDocumentoMarcadoTelegram(api, tag, nomeArquivo) {
-    const mensagens = await mensagensDocumentoMarcado(api, tag, nomeArquivo);
-    if (!mensagens.length) return null;
-    const bytes = await api.download(mensagens[0].id);
-    return JSON.parse(new TextDecoder().decode(bytes));
-}
-
-// Grava o objeto (substitui o que estava lá: o CHAMADOR já é responsável por ter mesclado com o que
-// leu antes de chamar — ver seção de sincronização/wiring) e apaga as mensagens antigas desse tipo.
-async function escreverDocumentoMarcadoTelegram(api, tag, nomeArquivo, objeto, descricaoLegenda) {
-    const antigas = await mensagensDocumentoMarcado(api, tag, nomeArquivo);
-    const legenda = `${tag}\n${descricaoLegenda} (gerado pelo RPG HARDCORE -- não apague).`;
-    const bytes = new TextEncoder().encode(JSON.stringify(objeto));
-    await api.upload(nomeArquivo, bytes, legenda);
-    if (antigas.length) await api.remove(antigas.map(m => m.id));
-}
-
-// --- Identidade de conteúdo dos livros (chaveConteudo) — mesma ideia do bookKey do Alexandria: hash
-// do nome normalizado + tamanho, não do arquivo inteiro (rápido mesmo pra livros grandes), suficiente
-// pra reconhecer "é o mesmo livro" entre aparelhos sem depender do id local (que é aleatório por
-// aparelho — ver handleUploadLivros). crypto.subtle existe sempre aqui: GitHub Pages é https sempre,
-// então, diferente do Alexandria (que também roda localmente/sem https), não precisa de um SHA-256
-// alternativo em JS puro pra esse caso.
-async function calcularChaveConteudoLivro(nome, tamanho) {
-    const normalizado = nome.trim().normalize("NFC").toLowerCase().replace(/\s+/g, " ");
-    const dadosParaHash = new TextEncoder().encode(`${normalizado}|${tamanho}`);
-    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", dadosParaHash));
-    return Array.from(digest.slice(0, 12), b => b.toString(16).padStart(2, "0")).join("");
+let promiseSyncEngine = null;
+function carregarSyncEngine() {
+    if (!promiseSyncEngine) promiseSyncEngine = import("./sync-engine.js");
+    return promiseSyncEngine;
 }
 
 // Migração em segundo plano: livros que já existiam ANTES de chaveConteudo existir não têm esse
@@ -7966,13 +7712,14 @@ async function calcularChaveConteudoLivro(nome, tamanho) {
 // sem chaveConteudo ainda funcionam normalmente pra leitura, só não entram na sincronização até essa
 // migração terminar (silenciosa, de propósito -- sem barra de progresso pra não incomodar à toa).
 async function migrarChaveConteudoBiblioteca() {
+    const se = await carregarSyncEngine();
     let mudou = false;
     for (const livro of dados.biblioteca) {
         if (livro.chaveConteudo) continue;
         try {
             const arrayBuffer = await carregarArquivoLivro(livro.id);
             if (!arrayBuffer) continue; // arquivo sumiu do IndexedDB por algum motivo -- não trava a migração por isso
-            livro.chaveConteudo = await calcularChaveConteudoLivro(livro.titulo, arrayBuffer.byteLength);
+            livro.chaveConteudo = await se.calcularChaveConteudoLivro(livro.titulo, arrayBuffer.byteLength);
             mudou = true;
         } catch (e) {
             console.error(`Falha ao calcular chaveConteudo do livro "${livro.titulo}":`, e);
@@ -7981,357 +7728,78 @@ async function migrarChaveConteudoBiblioteca() {
     if (mudou) salvar();
 }
 
-// --- Arquivos dos livros: cada um numa mensagem própria, legenda com a marca + um JSON com
-// --- chaveConteudo/nome/tamanho/tipo (mesmo padrão do bookCaption/parseBookCaption do Alexandria). ---
+// --- Estado local de UI/bookkeeping (o que NÃO mora em sync-engine.js: nada disto é lógica de merge) ---
 
-const MARCA_LIVRO_TELEGRAM = "#spp_livro";
-const TAMANHO_MAXIMO_ARQUIVO_TELEGRAM = 2000 * 1024 * 1024; // maior arquivo que o Telegram aceita numa conta comum
+let sincronizandoTelegram = false;
+let syncTelegramPendente = null;
+const SYNC_TELEGRAM_DEBOUNCE_MS = 20000; // mesmo intervalo do Drive -- espera 20s sem mudança nova antes de sincronizar
 
-function legendaLivroTelegram(chaveConteudo, nome, tamanho, tipo) {
-    return `${MARCA_LIVRO_TELEGRAM}\n📖 ${nome}\nspp:${JSON.stringify({ k: chaveConteudo, n: nome, s: tamanho, t: tipo })}`;
-}
-function interpretarLegendaLivroTelegram(mensagem) {
-    if (!mensagem.legenda.includes(MARCA_LIVRO_TELEGRAM)) return null;
-    const linha = mensagem.legenda.split("\n").find(l => l.startsWith("spp:"));
-    if (!linha) return null;
-    try {
-        const meta = JSON.parse(linha.slice("spp:".length));
-        if (!meta.k || !meta.n) return null;
-        return { chaveConteudo: meta.k, nome: meta.n, tamanho: meta.s || mensagem.tamanho || 0, tipo: meta.t || "", idMensagem: mensagem.id, data: mensagem.data * 1000 };
-    } catch { return null; }
-}
+let sincronizandoPosicoesTelegram = false;
+let syncPosicoesTelegramPendente = null;
+const SYNC_POSICOES_TELEGRAM_DEBOUNCE_MS = 3000; // bem mais curto que o do progresso -- é um documento pequeno
 
-// Livros da nuvem (o mais recente de cada chaveConteudo, se houver repetidos -- ex: duas contas
-// subindo o mesmo livro antes de sincronizar entre si).
-async function listarLivrosNaNuvemTelegram(api) {
-    const mensagens = await api.search(MARCA_LIVRO_TELEGRAM);
-    const livros = new Map();
-    for (const m of mensagens) {
-        const livro = interpretarLegendaLivroTelegram(m);
-        if (!livro) continue;
-        const existente = livros.get(livro.chaveConteudo);
-        if (!existente || existente.data < livro.data) livros.set(livro.chaveConteudo, livro);
-    }
-    return [...livros.values()];
+let telegramConectado = false;
+let telegramUltimaSincronizacaoEm = null;
+let telegramUltimoErro = null; // { mensagem, em } da ÚLTIMA sincronização que falhou -- null assim que uma sincronização seguinte funcionar
+let loginTelegramEmAndamento = null; // objeto devolvido por sync-engine.js:criarLoginTelegram(), vivo durante o modal
+
+// Espelho LOCAL do conflito pendente (ver sync-engine.js:obterConflitoVitalPendente/resolverConflitoVital
+// -- a fonte de verdade mora lá; isto é só pra atualizarUiConflitoVitalTelegram/
+// atualizarIndicadorNuvemTelegram/clicarIndicadorNuvemTelegram continuarem síncronas, sem precisar
+// esperar um import() dinâmico só pra ler um valor). Atualizado toda vez que executarSyncTelegram roda.
+let conflitoVitalPendenteTelegram = null;
+
+// HP/streak/histórico diário: snapshot que ESTE aparelho manda pra sincronizar -- a decisão de
+// mesclar/mostrar conflito é toda em sync-engine.js:sincronizarProgresso; isto só lê "dados" (por isso
+// fica aqui, não lá).
+function vitalAtual() {
+    return { hp: dados.hp, maxHp: dados.maxHp, streakAtual: dados.streakAtual || 0, streakRecorde: dados.streakRecorde || 0, historicoDiario: dados.historicoDiario || [], ultimaData: dados.ultimaData || null };
 }
 
-// Envia o livro só se ainda não estiver na nuvem (outro aparelho pode já ter subido o mesmo arquivo).
-async function enviarLivroNuvemTelegram(api, nome, tipo, bytes, onProgresso) {
-    if (bytes.byteLength > TAMANHO_MAXIMO_ARQUIVO_TELEGRAM) throw new Error("Arquivo maior que 2GB: o Telegram não aceita.");
-    const chaveConteudo = await calcularChaveConteudoLivro(nome, bytes.byteLength);
-    const existente = (await listarLivrosNaNuvemTelegram(api)).find(l => l.chaveConteudo === chaveConteudo);
-    if (existente) return { livro: existente, jaExistia: true };
-    const mensagem = await api.upload(nome, bytes, legendaLivroTelegram(chaveConteudo, nome, bytes.byteLength, tipo), onProgresso);
-    return { livro: { chaveConteudo, nome, tamanho: bytes.byteLength, tipo, idMensagem: mensagem.id, data: mensagem.data * 1000 }, jaExistia: false };
-}
-async function baixarLivroNuvemTelegram(api, livro, onProgresso) {
-    return api.download(livro.idMensagem, onProgresso);
-}
-// Apaga da nuvem todas as mensagens desse livro (normalmente só uma, mas cobre repetidos antigos).
-async function removerLivroNuvemTelegram(api, chaveConteudo) {
-    const mensagens = await api.search(MARCA_LIVRO_TELEGRAM);
-    const ids = [];
-    for (const m of mensagens) { const livro = interpretarLegendaLivroTelegram(m); if (livro && livro.chaveConteudo === chaveConteudo) ids.push(m.id); }
-    if (ids.length) await api.remove(ids);
+// Chamado em TODA salvarDados() (ver lá) -- não faz nada se o Telegram não estiver conectado.
+function agendarSincronizacaoTelegram() {
+    carregarSyncEngine().then(se => {
+        if (!se.obterCredenciaisTelegram() || !se.obterSessaoTelegram()) return;
+        clearTimeout(syncTelegramPendente);
+        syncTelegramPendente = setTimeout(executarSyncTelegram, SYNC_TELEGRAM_DEBOUNCE_MS);
+    });
 }
 
-// --- Lógica pura de merge (testada isolada, sem DOM/rede, antes de entrar aqui — 49 casos cobrindo
-// --- inclusive os 2 bugs reais encontrados e corrigidos ainda no design: feitoEm não podia aceitar um
-// --- desmarcar de verdade, e um campo tocado por uma ação independente não podia ganhar de uma edição
-// --- de conteúdo mais recente só por compartilharem um timestamp de registro só). ---
-
-// Junta dois mapas {chave: {..., atualizadoEm}} — vale o item com atualizadoEm maior. Empate: "a"
-// vence -- por convenção, quem chama passa o REMOTO como "a" (ver executarSyncTelegram/
-// executarSyncPosicoesTelegram): o caso de empate que importa de verdade é dois aparelhos
-// sincronizando uma categoria pela 1ª vez ao mesmo tempo, cada um com SEED_TELEGRAM (ver
-// agoraOuSeedTelegram) -- aí o que já estava na nuvem deveria vencer o default local de quem está
-// entrando agora, não o contrário (bug real encontrado testando esse cenário específico).
-function mergerPorChaveMaisRecente(a, b) {
-    const out = { ...a };
-    for (const [chave, item] of Object.entries(b)) {
-        if (!out[chave] || item.atualizadoEm > out[chave].atualizadoEm) out[chave] = item;
-    }
-    return out;
+// Disparado por sync-engine.js:obterClienteTelegramConectado quando OUTRO aparelho publica uma
+// mudança (já debounced lá) -- re-roda as duas sincronizações, igual a uma mudança local.
+function aoMudarTelegramPush() {
+    executarSyncTelegram();
+    executarSyncPosicoesTelegram();
 }
 
-// Log de revisão é histórico (nunca se sobrescreve) — junta por união, removendo duplicatas pela
-// combinação cardId+dataHora.
-function mergeLogsRevisao(logA, logB) {
-    const vistos = new Set();
-    const resultado = [];
-    for (const entrada of [...logA, ...logB]) {
-        const chave = entrada.cardId + "|" + entrada.dataHora;
-        if (vistos.has(chave)) continue;
-        vistos.add(chave);
-        resultado.push(entrada);
-    }
-    resultado.sort((x, y) => new Date(x.dataHora) - new Date(y.dataHora));
-    return resultado;
-}
+// --- Aplica o resultado já mesclado de volta em "dados" (dado puro -- nunca repete os efeitos
+// --- colaterais de alternarItem/processarRevisaoSRS, que já aconteceram no aparelho que originou a
+// --- mudança). Cada uma recebe `se` (o módulo sync-engine.js já carregado) pra reaproveitar os
+// --- seletores de campo/constantes de lá, sem duplicar listas de campos aqui. ---
 
-// Datas de conclusão de missão: cada data tem {valor, atualizadoEm}; merge = vale o atualizadoEm mais
-// recente por data (não é só união/nunca-remove -- precisa aceitar um desmarcar de verdade no mesmo
-// dia). resetDiario() NUNCA escreve em feitoEm (só lê -- ver missaoConcluidaNoDia), só alternarItem
-// escreve, sempre com um atualizadoEm real -- por isso o reset automático de um aparelho não tem como
-// "ganhar" de uma ação real do usuário em outro.
-function mergeFeitoPorData(a, b) { return mergerPorChaveMaisRecente(a, b); }
-
-// --- Contribuição própria por DELTA (pontosAcumulados/historicoDiario/maestriaAcumulada): diferente
-// --- do Alexandria (onde cada aparelho já mantém seu próprio contador separado por natureza), aqui
-// --- esses campos são ÚNICOS e compartilhados -- cada aparelho guarda, fora de "dados", o valor local
-// --- no último sync e o total que ele mesmo já publicou, e manda só a DIFERENÇA desde então. ---
-function calcularContribuicaoPropriaPorDelta(mapaAtual, mapaNoUltimoSync, totalPublicadoAnterior) {
-    const novoTotal = { ...totalPublicadoAnterior };
-    for (const chave of new Set([...Object.keys(mapaAtual), ...Object.keys(mapaNoUltimoSync)])) {
-        const delta = (mapaAtual[chave] || 0) - (mapaNoUltimoSync[chave] || 0);
-        if (delta !== 0) novoTotal[chave] = (novoTotal[chave] || 0) + delta;
-    }
-    return novoTotal;
-}
-// Valor final pra gravar em "dados": a própria contribuição (já o total acumulado) + a soma do que
-// cada OUTRO aparelho publicou por último (nunca soma o mesmo aparelho duas vezes).
-function valorFinalComOutrosDispositivos(meuTotalPublicado, statsPorDispositivo, proprioId, extrairMapa) {
-    const total = { ...meuTotalPublicado };
-    for (const [idDispositivo, registro] of Object.entries(statsPorDispositivo)) {
-        if (idDispositivo === proprioId) continue;
-        for (const [chave, valor] of Object.entries(extrairMapa(registro))) {
-            total[chave] = (total[chave] || 0) + valor;
-        }
-    }
-    return total;
-}
-
-// Junta o mapa de itens (missões) de dois aparelhos -- feitoEm é SEMPRE unido (mergeFeitoPorData),
-// nunca descartado mesmo quando o resto do item perde o atualizadoEm.
-function mergerItensMissao(mapaA, mapaB) {
-    const out = {};
-    for (const chave of new Set([...Object.keys(mapaA), ...Object.keys(mapaB)])) {
-        const a = mapaA[chave], b = mapaB[chave];
-        if (a && !b) { out[chave] = a; continue; }
-        if (b && !a) { out[chave] = b; continue; }
-        const maisRecente = (b.atualizadoEm > a.atualizadoEm) ? b : a;
-        out[chave] = { ...maisRecente, feitoEm: mergeFeitoPorData(a.feitoEm || {}, b.feitoEm || {}) };
-    }
-    return out;
-}
-
-// Mudanças locais de ITENS desde o espelho -- feitoEm sempre incorpora o valor local atual (já vem
-// com atualizadoEm de verdade, gravado por alternarItem); o resto do conteúdo só ganha um atualizadoEm
-// novo quando ELE PRÓPRIO mudou (ver comentário no topo da seção sobre os 2 bugs corrigidos).
-function calcularMudancasLocaisItens(espelho, atual, hadChaves, agora, iguaisConteudo) {
-    const doc = { ...espelho };
-    let mudou = false;
-    const hadSet = new Set(hadChaves);
-
-    for (const [chave, item] of Object.entries(atual)) {
-        const existente = doc[chave];
-        const feitoEmAtual = item.feitoEm || {};
-        if (existente && !existente.removido && iguaisConteudo(existente, item)) {
-            const feitoEmMesclado = mergeFeitoPorData(existente.feitoEm || {}, feitoEmAtual);
-            if (JSON.stringify(feitoEmMesclado) !== JSON.stringify(existente.feitoEm || {})) {
-                doc[chave] = { ...existente, feitoEm: feitoEmMesclado };
-                mudou = true;
-            }
-            continue;
-        }
-        if (existente && !hadSet.has(chave) && !existente.removido) continue;
-        doc[chave] = { ...item, feitoEm: mergeFeitoPorData(existente ? (existente.feitoEm || {}) : {}, feitoEmAtual), removido: false, atualizadoEm: agora };
-        mudou = true;
-    }
-    for (const chave of hadChaves) {
-        const existente = doc[chave];
-        if (!atual[chave] && existente && !existente.removido) {
-            doc[chave] = { ...existente, removido: true, atualizadoEm: agora };
-            mudou = true;
-        }
-    }
-    return { doc, mudou };
-}
-
-// Converte array<->mapa chaveado por id (missões E cards de SRS -- os dois têm .id estável).
-function arrayComIdParaMapa(lista) {
-    const mapa = {};
-    for (const item of lista) mapa[item.id] = item;
-    return mapa;
-}
-function mapaParaArrayComId(mapa, ordemLocalAtual) {
-    const vistos = new Set();
-    const resultado = [];
-    for (const item of ordemLocalAtual) {
-        const chave = String(item.id);
-        vistos.add(chave);
-        const atualizado = mapa[chave];
-        if (atualizado && !atualizado.removido) resultado.push(atualizado);
-    }
-    for (const [chave, item] of Object.entries(mapa)) {
-        if (!vistos.has(chave) && !item.removido) resultado.push(item);
-    }
-    return resultado;
-}
-
-// --- Cards de SRS: mesma separação de "grupos independentes" dos itens/feitoEm, mas com campos
-// --- simples em vez de um mapa por data: CONTEÚDO (editar o card) e AGENDAMENTO (resultado de
-// --- revisar -- data_proxima_revisao/fsrs*). Revisar com conteúdo local desatualizado não pode
-// --- clobberar uma edição de conteúdo mais recente feita em outro aparelho, e vice-versa. ---
-const CAMPOS_CONTEUDO_SRS = ["tema", "subtema", "tipo", "resposta", "clozePartes"];
-const CAMPOS_AGENDAMENTO_SRS = ["data_proxima_revisao", "intervalo_atual", "fsrsEstabilidade", "fsrsDificuldade", "fsrsUltimaRevisao"];
-
-function selecionarCampos(obj, campos) {
-    const out = {};
-    for (const c of campos) out[c] = obj[c];
-    return out;
-}
-function iguaisPorCampos(a, b, campos) {
-    return campos.every(c => JSON.stringify(a[c]) === JSON.stringify(b[c]));
-}
-
-// Genérico (parametrizado pelos campos) -- reaproveitado por SRS (abaixo, via wrapper fino que
-// mantém a assinatura/chamadas antigas intactas) e por contasFixas (nome/valor/dia/categoria vs
-// proximoVencimento/penalizouVencimento -- ver seção de Finanças): qualquer registro com conteúdo
-// editável + uma sub-estrutura de agendamento tocada por uma ação independente (revisar um card,
-// marcar uma conta como paga) precisa dos DOIS timestamps separados, nunca um só (mesmo motivo do
-// comentário no topo da seção sobre feitoEm/write-skew).
-function calcularMudancasLocaisComAgendamento(espelho, atual, hadChaves, agora, camposConteudo, camposAgendamento) {
-    const doc = { ...espelho };
-    let mudou = false;
-    const hadSet = new Set(hadChaves);
-
-    for (const [chave, item] of Object.entries(atual)) {
-        const existente = doc[chave];
-        if (!existente || existente.removido) {
-            if (existente && existente.removido && !hadSet.has(chave)) continue;
-            doc[chave] = {
-                ...selecionarCampos(item, camposConteudo), atualizadoEmConteudo: agora,
-                ...selecionarCampos(item, camposAgendamento), atualizadoEmAgendamento: agora,
-                removido: false
-            };
-            mudou = true;
-            continue;
-        }
-        if (!hadSet.has(chave)) continue;
-        let novo = existente;
-        if (!iguaisPorCampos(existente, item, camposConteudo)) {
-            novo = { ...novo, ...selecionarCampos(item, camposConteudo), atualizadoEmConteudo: agora };
-            mudou = true;
-        }
-        if (!iguaisPorCampos(existente, item, camposAgendamento)) {
-            novo = { ...novo, ...selecionarCampos(item, camposAgendamento), atualizadoEmAgendamento: agora };
-            mudou = true;
-        }
-        doc[chave] = novo;
-    }
-    for (const chave of hadChaves) {
-        const existente = doc[chave];
-        if (!atual[chave] && existente && !existente.removido) {
-            doc[chave] = { ...existente, removido: true, atualizadoEmConteudo: agora, atualizadoEmAgendamento: agora };
-            mudou = true;
-        }
-    }
-    return { doc, mudou };
-}
-
-function mergerComAgendamento(mapaA, mapaB, camposConteudo, camposAgendamento) {
-    const out = {};
-    for (const chave of new Set([...Object.keys(mapaA), ...Object.keys(mapaB)])) {
-        const a = mapaA[chave], b = mapaB[chave];
-        if (a && !b) { out[chave] = a; continue; }
-        if (b && !a) { out[chave] = b; continue; }
-        const bVenceConteudo = b.atualizadoEmConteudo > a.atualizadoEmConteudo;
-        const bVenceAgendamento = b.atualizadoEmAgendamento > a.atualizadoEmAgendamento;
-        const aMax = Math.max(a.atualizadoEmConteudo, a.atualizadoEmAgendamento);
-        const bMax = Math.max(b.atualizadoEmConteudo, b.atualizadoEmAgendamento);
-        out[chave] = {
-            ...selecionarCampos(bVenceConteudo ? b : a, camposConteudo),
-            atualizadoEmConteudo: Math.max(a.atualizadoEmConteudo, b.atualizadoEmConteudo),
-            ...selecionarCampos(bVenceAgendamento ? b : a, camposAgendamento),
-            atualizadoEmAgendamento: Math.max(a.atualizadoEmAgendamento, b.atualizadoEmAgendamento),
-            removido: (bMax > aMax) ? !!b.removido : !!a.removido
-        };
-    }
-    return out;
-}
-
-function calcularMudancasLocaisSrsItems(espelho, atual, hadChaves, agora) {
-    return calcularMudancasLocaisComAgendamento(espelho, atual, hadChaves, agora, CAMPOS_CONTEUDO_SRS, CAMPOS_AGENDAMENTO_SRS);
-}
-
-function mergerSrsItems(mapaA, mapaB) {
-    return mergerComAgendamento(mapaA, mapaB, CAMPOS_CONTEUDO_SRS, CAMPOS_AGENDAMENTO_SRS);
-}
-
-// --- Estado de sincronização (espelho/hadChaves/stats publicados) -- NUNCA no "dados" ao vivo, só
-// --- bookkeeping interno pra decidir o que mudou localmente desde a última sincronização (ver
-// --- calcularMudancasLocaisItens/calcularMudancasLocaisSrsItems) e quanto este aparelho contribuiu
-// --- pra XP/maestria (ver calcularContribuicaoPropriaPorDelta). ---
-
-function estadoSyncTelegramPadrao() {
-    return {
-        espelhoProgresso: { itens: {}, srsItens: {}, srsRevisoesLog: [], stats: {}, biblioteca: {}, objetivos: {}, recompensas: {}, lembretes: {}, historicoConquistas: {}, chefoes: {}, lancamentos: {}, metas: {}, categoriasFinancas: {}, contasFixas: {}, orcamentos: {}, historicoInvestimentos: {} },
-        hadChaves: { itens: [], srsItens: [], biblioteca: [], objetivos: [], recompensas: [], lembretes: [], historicoConquistas: [], chefoes: [], lancamentos: [], metas: [], categoriasFinancas: [], contasFixas: [], orcamentos: [], historicoInvestimentos: [] },
-        statsNoUltimoSync: { pontosAcumulados: 0, maestriaAcumulada: {}, danoChefoes: {} },
-        statsPublicado: { pontosAcumulados: { total: 0 }, maestriaAcumulada: {}, danoChefoes: {} },
-        espelhoPosicoes: {},
-        hadChavesPosicoes: [],
-        espelhoVital: null
-    };
-}
-function obterEstadoSyncTelegram() {
-    try {
-        const bruto = localStorage.getItem("spp_telegram_estado_sync");
-        if (!bruto) return estadoSyncTelegramPadrao();
-        return { ...estadoSyncTelegramPadrao(), ...JSON.parse(bruto) };
-    } catch { return estadoSyncTelegramPadrao(); }
-}
-function salvarEstadoSyncTelegram(estado) {
-    localStorage.setItem("spp_telegram_estado_sync", JSON.stringify(estado));
-}
-
-const TAG_PROGRESSO_TELEGRAM = "#spp_progresso";
-const ARQUIVO_PROGRESSO_TELEGRAM = "spp-progresso.json";
-
-// --- Itens (missões): só estes campos fazem parte do que é sincronizado -- "feito"/
-// --- diasSeguidosIncompleta/ultimoValorConcedido/diasAntesDoUltimoCompleto são LOCAIS/transitórios
-// --- (cada aparelho tem o seu próprio ciclo de resetDiario -- ver missaoConcluidaNoDia) e NUNCA devem
-// --- ser lidos de outro aparelho nem mandados pro Telegram (bug em potencial pego na revisão: sem
-// --- esse filtro explícito, o merge genérico espalharia esses campos no documento sincronizado). ---
-const CAMPOS_CONTEUDO_ITEM_SYNC = ["descricao", "pontos", "atributos", "categoria", "recorrencia", "chefaoId"];
-function itemParaSync(item) {
-    return { id: item.id, feitoEm: item.feitoEm || {}, ...selecionarCampos(item, CAMPOS_CONTEUDO_ITEM_SYNC) };
-}
-function itensIguaisPorConteudo(a, b) {
-    return CAMPOS_CONTEUDO_ITEM_SYNC.every(c => JSON.stringify(a[c]) === JSON.stringify(b[c]));
-}
-
-// Aplica o mapa de itens já mesclado de volta em dados.itens -- preserva os campos locais/
-// transitórios dos itens que já existiam aqui (nunca sobrescritos pelo que veio de outro aparelho),
-// e dá valores-base sensatos pra itens novos (só existiam em outro aparelho).
-function aplicarItensSincronizados(itensFinalMapa) {
+function aplicarItensSincronizados(se, itensFinalMapa) {
     const vistos = new Set();
     const resultado = [];
     for (const itemLocal of dados.itens) {
         const chave = String(itemLocal.id);
         vistos.add(chave);
         const sincronizado = itensFinalMapa[chave];
-        if (!sincronizado || sincronizado.removido) continue; // removido aqui ou em outro aparelho
-        resultado.push({ ...itemLocal, ...selecionarCampos(sincronizado, CAMPOS_CONTEUDO_ITEM_SYNC), feitoEm: sincronizado.feitoEm || {} });
+        if (!sincronizado || sincronizado.removido) continue;
+        resultado.push({ ...itemLocal, ...se.selecionarCampos(sincronizado, se.CAMPOS_CONTEUDO_ITEM_SYNC), feitoEm: sincronizado.feitoEm || {} });
     }
     for (const [chave, sincronizado] of Object.entries(itensFinalMapa)) {
         if (vistos.has(chave) || sincronizado.removido) continue;
         const feitoEm = sincronizado.feitoEm || {};
         const registroHoje = feitoEm[hojeISO()];
         resultado.push({
-            id: sincronizado.id, ...selecionarCampos(sincronizado, CAMPOS_CONTEUDO_ITEM_SYNC), feitoEm,
+            id: sincronizado.id, ...se.selecionarCampos(sincronizado, se.CAMPOS_CONTEUDO_ITEM_SYNC), feitoEm,
             feito: !!(registroHoje && registroHoje.valor === true), diasSeguidosIncompleta: 0
         });
     }
     dados.itens = resultado;
 }
 
-// Mesma ideia pra cards de SRS: "id" já é a identidade estável; os campos de conteúdo/agendamento já
-// são explicitamente selecionados por calcularMudancasLocaisSrsItems/mergerSrsItems (ver
-// CAMPOS_CONTEUDO_SRS/CAMPOS_AGENDAMENTO_SRS), então não há campo local/transitório pra filtrar aqui
-// (processarRevisaoSRS só escreve exatamente os campos de agendamento -- confirmado lendo o código).
-function aplicarSrsItemsSincronizados(srsFinalMapa) {
+function aplicarSrsItemsSincronizados(se, srsFinalMapa) {
     const vistos = new Set();
     const resultado = [];
     for (const cardLocal of dados.srsItems) {
@@ -8339,566 +7807,29 @@ function aplicarSrsItemsSincronizados(srsFinalMapa) {
         vistos.add(chave);
         const sincronizado = srsFinalMapa[chave];
         if (!sincronizado || sincronizado.removido) continue;
-        resultado.push({ ...cardLocal, ...selecionarCampos(sincronizado, CAMPOS_CONTEUDO_SRS), ...selecionarCampos(sincronizado, CAMPOS_AGENDAMENTO_SRS) });
+        resultado.push({ ...cardLocal, ...se.selecionarCampos(sincronizado, se.CAMPOS_CONTEUDO_SRS), ...se.selecionarCampos(sincronizado, se.CAMPOS_AGENDAMENTO_SRS) });
     }
     for (const [chave, sincronizado] of Object.entries(srsFinalMapa)) {
         if (vistos.has(chave) || sincronizado.removido) continue;
-        resultado.push({ id: isNaN(Number(chave)) ? chave : Number(chave), ...selecionarCampos(sincronizado, CAMPOS_CONTEUDO_SRS), ...selecionarCampos(sincronizado, CAMPOS_AGENDAMENTO_SRS) });
+        resultado.push({ id: isNaN(Number(chave)) ? chave : Number(chave), ...se.selecionarCampos(sincronizado, se.CAMPOS_CONTEUDO_SRS), ...se.selecionarCampos(sincronizado, se.CAMPOS_AGENDAMENTO_SRS) });
     }
     dados.srsItems = resultado;
     srsItemsAlterado = true; // ver processarRevisaoSRS -- sem isso salvarDados() não gravaria a mudança no IndexedDB
 }
 
-function bibliotecaIguaisPorConteudo(a, b) {
-    return CAMPOS_ORGANIZACAO_BIBLIOTECA.every(c => JSON.stringify(a[c]) === JSON.stringify(b[c]));
-}
-// Só livros já migrados (com chaveConteudo -- ver migrarChaveConteudoBiblioteca) entram na
-// sincronização; os outros são pegos automaticamente numa passada futura, assim que migrarem.
-function arrayBibliotecaParaMapa(biblioteca) {
-    const mapa = {};
-    for (const livro of biblioteca) {
-        if (!livro.chaveConteudo) continue;
-        mapa[livro.chaveConteudo] = { ...selecionarCampos(livro, CAMPOS_ORGANIZACAO_BIBLIOTECA), chaveConteudo: livro.chaveConteudo, anotacoes: livro.anotacoes || [] };
-    }
-    return mapa;
-}
-// Aplica só nos livros que JÁ existem localmente -- o arquivo em si ainda não viaja pelo Telegram
-// (próxima etapa). Um livro conhecido só pela nuvem fica guardado no espelho (ver
-// executarSyncTelegram), pronto pra quando a transferência de arquivo existir, sem entrar incompleto
-// na Biblioteca por enquanto. Pelo mesmo motivo, nunca REMOVE um livro local por causa do que veio de
-// outro aparelho (a decisão de propagar exclusão é junto com o ciclo de vida do arquivo, não agora).
-function aplicarBibliotecaSincronizada(bibliotecaFinalMapa) {
+// Só nos livros que JÁ existem localmente -- o arquivo em si ainda não viaja pelo Telegram (próxima
+// etapa). Nunca REMOVE um livro local por causa do que veio de outro aparelho.
+function aplicarBibliotecaSincronizada(se, bibliotecaFinalMapa) {
     for (const livro of dados.biblioteca) {
         if (!livro.chaveConteudo) continue;
         const sincronizado = bibliotecaFinalMapa[livro.chaveConteudo];
         if (!sincronizado || sincronizado.removido) continue;
-        Object.assign(livro, selecionarCampos(sincronizado, CAMPOS_ORGANIZACAO_BIBLIOTECA));
-        livro.anotacoes = mapaParaArrayAnotacoes(sincronizado.anotacoes || {}, livro.anotacoes);
+        Object.assign(livro, se.selecionarCampos(sincronizado, se.CAMPOS_ORGANIZACAO_BIBLIOTECA));
+        livro.anotacoes = se.mapaParaArrayAnotacoes(sincronizado.anotacoes || {}, livro.anotacoes);
     }
 }
 
-let sincronizandoTelegram = false;
-let syncTelegramPendente = null;
-const SYNC_TELEGRAM_DEBOUNCE_MS = 20000; // mesmo intervalo do Drive -- espera 20s sem mudança nova antes de sincronizar
-
-// Chamado em TODA salvarDados() (ver lá) -- não faz nada se o Telegram não estiver conectado neste
-// aparelho (checagem rápida e síncrona, sem precisar carregar a biblioteca só pra descobrir isso).
-function agendarSincronizacaoTelegram() {
-    if (!obterCredenciaisTelegram() || !obterSessaoTelegram()) return;
-    clearTimeout(syncTelegramPendente);
-    syncTelegramPendente = setTimeout(executarSyncTelegram, SYNC_TELEGRAM_DEBOUNCE_MS);
-}
-
-// NOVO: carimbo artificialmente antigo pra usar em vez de Date.now() na 1ª sincronização de uma
-// categoria (hadChaves ainda vazio) -- sem isso, o conteúdo local que esse aparelho já tinha ANTES de
-// nunca ter sincronizado essa categoria recebe um timestamp de "agora" (bem recente) só por estar
-// sincronizando agora, o que pode vencer, na hora do merge, um conteúdo de outro aparelho que é
-// realmente mais novo mas foi escrito um pouco ANTES (bug real encontrado testando o cenário de 2
-// aparelhos: o 2º aparelho a sincronizar pela 1ª vez "ganhava" com sua própria página antiga só por
-// carimbá-la com a hora atual). Mesma ideia do SEED do Alexandria -- qualquer timestamp de verdade
-// vindo da nuvem é sempre maior que isso, então o que já existe lá sempre vence o "nunca sincronizei
-// isso antes" deste aparelho.
-const SEED_TELEGRAM = 1;
-function agoraOuSeedTelegram(hadChaves, agora) { return (hadChaves && hadChaves.length > 0) ? agora : SEED_TELEGRAM; }
-
-// Uma passada de sincronização: missões + cards de SRS + log de revisões + XP/maestria (stats por
-// aparelho, por delta -- ver calcularContribuicaoPropriaPorDelta) + organização/anotações da
-// Biblioteca. Os ARQUIVOS dos livros em si ainda não viajam pelo Telegram (próxima etapa). Nunca roda
-// em paralelo com ela mesma (sincronizandoTelegram).
-async function executarSyncTelegram() {
-    if (sincronizandoTelegram) return;
-    const credenciais = obterCredenciaisTelegram();
-    const sessao = obterSessaoTelegram();
-    if (!credenciais || !sessao) return;
-    sincronizandoTelegram = true;
-    try {
-        const mod = await carregarTeleproto();
-        const cliente = await obterClienteTelegramConectado(mod, credenciais, sessao);
-        const api = criarApiTelegram(mod, cliente);
-        const agora = Date.now();
-        const meuId = obterIdDispositivoSync();
-        const estado = obterEstadoSyncTelegram();
-        // Migração: quem já tinha um estado de sync salvo de ANTES dos chefões existirem não ganha
-        // o default de estadoSyncTelegramPadrao() aqui -- obterEstadoSyncTelegram só faz um merge
-        // RASO (o statsNoUltimoSync/statsPublicado salvo substitui o default inteiro, não campo a
-        // campo), então statsNoUltimoSync.danoChefoes podia continuar undefined pra sempre.
-        if (!estado.statsNoUltimoSync.danoChefoes) estado.statsNoUltimoSync.danoChefoes = {};
-        if (!estado.statsPublicado.danoChefoes) estado.statsPublicado.danoChefoes = {};
-
-        const remoto = (await lerDocumentoMarcadoTelegram(api, TAG_PROGRESSO_TELEGRAM, ARQUIVO_PROGRESSO_TELEGRAM)) || { itens: {}, srsItens: {}, srsRevisoesLog: [], stats: {}, biblioteca: {}, objetivos: {}, recompensas: {}, lembretes: {}, historicoConquistas: {}, chefoes: {}, lancamentos: {}, metas: {}, categoriasFinancas: {}, contasFixas: {}, orcamentos: {}, historicoInvestimentos: {} };
-
-        // --- Itens (missões) ---
-        const mapaItensAtual = arrayComIdParaMapa(dados.itens.map(itemParaSync));
-        const { doc: itensComMudancas } = calcularMudancasLocaisItens(estado.espelhoProgresso.itens || {}, mapaItensAtual, estado.hadChaves.itens || [], agoraOuSeedTelegram(estado.hadChaves.itens, agora), itensIguaisPorConteudo);
-        const itensFinal = mergerItensMissao(remoto.itens || {}, itensComMudancas);
-
-        // --- Cards de SRS ---
-        const mapaSrsAtual = arrayComIdParaMapa(dados.srsItems);
-        const { doc: srsComMudancas } = calcularMudancasLocaisSrsItems(estado.espelhoProgresso.srsItens || {}, mapaSrsAtual, estado.hadChaves.srsItens || [], agoraOuSeedTelegram(estado.hadChaves.srsItens, agora));
-        const srsFinal = mergerSrsItems(remoto.srsItens || {}, srsComMudancas);
-
-        // --- Log de revisões (histórico puro, só união) ---
-        const logFinal = mergeLogsRevisao(dados.srsRevisoesLog || [], remoto.srsRevisoesLog || []);
-
-        // --- Chefões: conteúdo (nome/maxHp/estado/dataSelado/respawnEm) calculado AQUI, antes do
-        // --- bloco de stats -- o mecanismo de dano por delta abaixo precisa comparar contra o
-        // --- conteúdo já mesclado pra detectar respawn/revivificação (ver comentário lá). O restante
-        // --- do conteúdo (a transição ativo->selado por SOMA de dano) só é completado depois, quando
-        // --- danoChefoesFinal já existir (ver completarTransicaoChefoes, mais abaixo).
-        const mapaChefoesAtual = arrayComIdParaMapa(dados.chefoes);
-        const { doc: chefoesComMudancas } = calcularMudancasLocais(estado.espelhoProgresso.chefoes || {}, mapaChefoesAtual, estado.hadChaves.chefoes || [], agoraOuSeedTelegram(estado.hadChaves.chefoes, agora), chefoesIguaisPorConteudo);
-        const chefoesContentBruto = mergerPorChaveMaisRecente(remoto.chefoes || {}, chefoesComMudancas);
-
-        // --- Finanças: lançamentos e metas (genérico, imutável-ou-raramente-editado) ---
-        const mapaLancamentosAtual = arrayAnotacoesParaMapa(dados.financas.lancamentos);
-        const { doc: lancamentosComMudancas } = calcularMudancasLocais(estado.espelhoProgresso.lancamentos || {}, mapaLancamentosAtual, estado.hadChaves.lancamentos || [], agoraOuSeedTelegram(estado.hadChaves.lancamentos, agora), (a, b) => a.data === b.data && a.tipo === b.tipo && a.categoria === b.categoria && a.valor === b.valor && a.descricao === b.descricao);
-        const lancamentosFinal = mergerPorChaveMaisRecente(remoto.lancamentos || {}, lancamentosComMudancas);
-
-        const mapaMetasAtual = arrayAnotacoesParaMapa(dados.financas.metas);
-        const { doc: metasComMudancas } = calcularMudancasLocais(estado.espelhoProgresso.metas || {}, mapaMetasAtual, estado.hadChaves.metas || [], agoraOuSeedTelegram(estado.hadChaves.metas, agora), (a, b) => a.nome === b.nome && a.valorAlvo === b.valorAlvo && a.valorGuardado === b.valorGuardado && a.prazo === b.prazo && a.bonusXpDado === b.bonusXpDado);
-        const metasFinal = mergerPorChaveMaisRecente(remoto.metas || {}, metasComMudancas);
-
-        // --- Finanças: categorias (lista de strings -- a própria string é a chave) ---
-        const mapaCategoriasAtual = categoriasParaMapa(dados.financas.categorias);
-        const { doc: categoriasComMudancas } = calcularMudancasLocais(estado.espelhoProgresso.categoriasFinancas || {}, mapaCategoriasAtual, estado.hadChaves.categoriasFinancas || [], agoraOuSeedTelegram(estado.hadChaves.categoriasFinancas, agora), (a, b) => a.nome === b.nome);
-        const categoriasFinal = mergerPorChaveMaisRecente(remoto.categoriasFinancas || {}, categoriasComMudancas);
-
-        // --- Finanças: contas fixas (conteúdo + agendamento separados, ver calcularMudancasLocaisContasFixas) ---
-        const mapaContasFixasAtual = arrayComIdParaMapa(dados.financas.contasFixas);
-        const { doc: contasFixasComMudancas } = calcularMudancasLocaisContasFixas(estado.espelhoProgresso.contasFixas || {}, mapaContasFixasAtual, estado.hadChaves.contasFixas || [], agoraOuSeedTelegram(estado.hadChaves.contasFixas, agora));
-        const contasFixasFinal = mergerContasFixas(remoto.contasFixas || {}, contasFixasComMudancas);
-
-        // --- Finanças: orçamentos (mapa {categoria: limite}) ---
-        const mapaOrcamentosAtual = orcamentosParaMapa(dados.financas.orcamentos);
-        const { doc: orcamentosComMudancas } = calcularMudancasLocais(estado.espelhoProgresso.orcamentos || {}, mapaOrcamentosAtual, estado.hadChaves.orcamentos || [], agoraOuSeedTelegram(estado.hadChaves.orcamentos, agora), (a, b) => a.valor === b.valor);
-        const orcamentosFinal = mergerPorChaveMaisRecente(remoto.orcamentos || {}, orcamentosComMudancas);
-
-        // --- Finanças: histórico de investimentos (bruto imutável; rendimentoValor/rendimentoPercentual são recalculados pós-merge por recalcularHistoricoInvestimentos, nunca confiados do merge em si) ---
-        const mapaHistoricoInvestAtual = arrayAnotacoesParaMapa(dados.financas.investimentos.historico);
-        const { doc: historicoInvestComMudancas } = calcularMudancasLocais(estado.espelhoProgresso.historicoInvestimentos || {}, mapaHistoricoInvestAtual, estado.hadChaves.historicoInvestimentos || [], agoraOuSeedTelegram(estado.hadChaves.historicoInvestimentos, agora), iguaisConteudoInvestimento);
-        const historicoInvestFinal = mergerPorChaveMaisRecente(remoto.historicoInvestimentos || {}, historicoInvestComMudancas);
-
-        // --- Stats (XP/maestria) por delta, um aparelho nunca conta a própria contribuição 2x ---
-        const pontosAntesDoMerge = dados.pontosAcumulados;
-        const maestriaAntesDoMerge = dados.maestriaAcumulada || {};
-        // Dano de chefão usa o MESMO mecanismo de delta, chaveado por chefaoId em vez de nome de
-        // atributo fixo: "quanto dano este aparelho já reflete no HP local" (maxHp-hp) por chefão,
-        // publicado como delta desde a última sincronização -- dano vindo de missões em aparelhos
-        // diferentes precisa SOMAR, nunca sobrescrever (ver aplicarChefoesSincronizados).
-        const danoChefoesAntesDoMerge = {};
-        dados.chefoes.forEach(c => { danoChefoesAntesDoMerge[c.id] = c.maxHp - c.hp; });
-        // Respawn/revivificação (cura total do chefão, fora do mecanismo de dano por delta -- ver
-        // verificarRespawnChefoes/reverterDanoChefao) desde a ÚLTIMA sincronização deste aparelho:
-        // o espelho (o que eu vi da última vez) mostrava "selado", mas o conteúdo JÁ MESCLADO agora
-        // mostra "ativo" -- vindo de QUALQUER aparelho, inclusive deste, se foi ele que respawnou
-        // localmente. Dano de ANTES do respawn não é dano do NOVO ciclo de luta: reseta a própria
-        // leitura atual E a contagem (baseline/publicado) desse chefão pra 0 -- sem isso, um aparelho
-        // cujo HP local ainda estivesse "atrasado" (0, do ciclo antigo) ia comparar contra uma baseline
-        // igualmente atrasada e se achar no direito de publicar a DIFERENÇA como se fosse dano/cura que
-        // ele mesmo aplicou, inflando ou reduzindo o total somado por puro atraso de sincronização, não
-        // por nenhuma ação de verdade.
-        for (const chave of Object.keys(chefoesContentBruto)) {
-            const eraSeladoNoEspelho = (estado.espelhoProgresso.chefoes || {})[chave] && (estado.espelhoProgresso.chefoes || {})[chave].estado === "selado";
-            if (eraSeladoNoEspelho && chefoesContentBruto[chave].estado === "ativo") {
-                danoChefoesAntesDoMerge[chave] = 0;
-                estado.statsNoUltimoSync.danoChefoes[chave] = 0;
-                estado.statsPublicado.danoChefoes[chave] = 0;
-            }
-        }
-        const deltaPontos = calcularContribuicaoPropriaPorDelta({ total: pontosAntesDoMerge }, { total: estado.statsNoUltimoSync.pontosAcumulados || 0 }, estado.statsPublicado.pontosAcumulados || { total: 0 });
-        const deltaMaestria = calcularContribuicaoPropriaPorDelta(maestriaAntesDoMerge, estado.statsNoUltimoSync.maestriaAcumulada || {}, estado.statsPublicado.maestriaAcumulada || {});
-        const deltaDanoChefoes = calcularContribuicaoPropriaPorDelta(danoChefoesAntesDoMerge, estado.statsNoUltimoSync.danoChefoes || {}, estado.statsPublicado.danoChefoes || {});
-        // NOVO: sobrescreve a PRÓPRIA chave direto, sem passar por mergerPorChaveMaisRecente -- cada
-        // aparelho só escreve a própria chave, nunca disputa com a de outro, então comparar timestamp
-        // aqui não faz sentido e tem um bug real: numa sincronização rápida (2 sincronizações deste
-        // MESMO aparelho no mesmo milissegundo), o "agora" novo podia empatar com o atualizadoEm antigo
-        // já publicado por ele mesmo -- e ">" (não ">=") recusava a atualização, fazendo uma
-        // contribuição nova de XP desaparecer silenciosamente pros outros aparelhos (achado testando
-        // várias rodadas em sequência rápida).
-        const statsFinal = { ...(remoto.stats || {}), [meuId]: { atualizadoEm: agora, pontosAcumulados: deltaPontos, maestriaAcumulada: deltaMaestria, danoChefoes: deltaDanoChefoes } };
-        const pontosFinal = valorFinalComOutrosDispositivos(deltaPontos, statsFinal, meuId, s => s.pontosAcumulados).total;
-        const maestriaFinal = valorFinalComOutrosDispositivos(deltaMaestria, statsFinal, meuId, s => s.maestriaAcumulada);
-        const danoChefoesFinal = valorFinalComOutrosDispositivos(deltaDanoChefoes, statsFinal, meuId, s => s.danoChefoes || {});
-
-        // --- Biblioteca (organização + anotações; arquivo em si não viaja aqui -- ver próxima etapa) ---
-        const mapaBibliotecaAtual = arrayBibliotecaParaMapa(dados.biblioteca);
-        const { doc: bibliotecaComMudancas } = calcularMudancasLocaisBiblioteca(estado.espelhoProgresso.biblioteca || {}, mapaBibliotecaAtual, estado.hadChaves.biblioteca || [], agoraOuSeedTelegram(estado.hadChaves.biblioteca, agora), bibliotecaIguaisPorConteudo);
-        const bibliotecaFinal = mergerBiblioteca(remoto.biblioteca || {}, bibliotecaComMudancas);
-
-        // --- Objetivos + marcos ---
-        const mapaObjetivosAtual = arrayComIdParaMapa(dados.objetivos);
-        const { doc: objetivosComMudancas } = calcularMudancasLocaisObjetivos(estado.espelhoProgresso.objetivos || {}, mapaObjetivosAtual, estado.hadChaves.objetivos || [], agoraOuSeedTelegram(estado.hadChaves.objetivos, agora), objetivosIguaisPorConteudo);
-        const objetivosFinal = mergerObjetivos(remoto.objetivos || {}, objetivosComMudancas);
-
-        // --- Chefões: completa no CONTEÚDO (chefoesContentBruto, calculado antes do bloco de stats)
-        // --- a transição que a SOMA de dano entre aparelhos provoca mas que NENHUM aparelho,
-        // --- individualmente, viu acontecer -- precisa rodar ANTES do bloco de histórico de
-        // --- conquistas abaixo (não só antes de progressoFinal): completarTransicaoChefoes empurra a
-        // --- conquista nova direto em dados.historicoConquistas como efeito colateral, e aplicarXxx
-        // --- do histórico RECONSTRÓI o array inteiro a partir de conquistasFinal -- se conquistasFinal
-        // --- fosse calculado ANTES desse empurrão, a entrada nova não teria chave lá e seria
-        // --- descartada em silêncio pelo próprio aplicarListaSimplesSincronizada (bug real, achado
-        // --- testando: a conquista "desaparecia" mesmo tendo sido criada corretamente).
-        const chefoesContentFinal = completarTransicaoChefoes(chefoesContentBruto, danoChefoesFinal, agora);
-
-        // --- Recompensas, lembretes, histórico de conquistas (imutáveis, só adicionar/remover) ---
-        const mapaRecompensasAtual = arrayComIdParaMapa(dados.recompensas);
-        const { doc: recompensasComMudancas } = calcularMudancasLocais(estado.espelhoProgresso.recompensas || {}, mapaRecompensasAtual, estado.hadChaves.recompensas || [], agoraOuSeedTelegram(estado.hadChaves.recompensas, agora), (a, b) => a.nome === b.nome && a.custo === b.custo);
-        const recompensasFinal = mergerPorChaveMaisRecente(remoto.recompensas || {}, recompensasComMudancas);
-
-        const mapaLembretesAtual = lembretesParaMapa(dados.lembretes);
-        const { doc: lembretesComMudancas } = calcularMudancasLocais(estado.espelhoProgresso.lembretes || {}, mapaLembretesAtual, estado.hadChaves.lembretes || [], agoraOuSeedTelegram(estado.hadChaves.lembretes, agora), (a, b) => a.texto === b.texto && a.data === b.data);
-        const lembretesFinal = mergerPorChaveMaisRecente(remoto.lembretes || {}, lembretesComMudancas);
-
-        const mapaConquistasAtual = arrayAnotacoesParaMapa(dados.historicoConquistas);
-        const { doc: conquistasComMudancas } = calcularMudancasLocais(estado.espelhoProgresso.historicoConquistas || {}, mapaConquistasAtual, estado.hadChaves.historicoConquistas || [], agoraOuSeedTelegram(estado.hadChaves.historicoConquistas, agora), (a, b) => a.titulo === b.titulo && a.tipo === b.tipo && a.dataConclusao === b.dataConclusao);
-        const conquistasFinal = mergerPorChaveMaisRecente(remoto.historicoConquistas || {}, conquistasComMudancas);
-
-        // --- HP/streak/histórico diário: NUNCA mescla sozinho quando os dois lados divergem do
-        // --- espelho -- ver comentário de vitalAtual/definirConflitoVitalPendenteTelegram. Se já
-        // --- existe um conflito pendente (o usuário ainda não escolheu), não toca em nada: republica
-        // --- exatamente o que já estava confirmado, até a escolha chegar.
-        const vitalLocalAgora = vitalAtual();
-        const espelhoVital = estado.espelhoProgresso.vital || null;
-        const vitalRemoto = remoto.vital || null;
-        let vitalFinal;
-        // Só true quando vitalFinal pode ser aplicado de volta em "dados" sem risco -- false sempre
-        // que um conflito foi mostrado/está pendente: nesses casos vitalFinal é só pra UPLOAD
-        // (preserva a nuvem como está), nunca pra sobrescrever o HP local sem o usuário ter escolhido.
-        let vitalSeguroParaAplicar = true;
-        if (vitalResolvidoRecentemente) {
-            // O usuário ACABOU de escolher um lado (ver aplicarEscolhaConflitoVitalTelegram) -- publica
-            // essa escolha sem reavaliar como um conflito novo. Reavaliar normalmente aqui compararia
-            // a escolha (que pode ser DIFERENTE dos dois lados que estavam em disputa, se a escolha foi
-            // "local" e o remoto ainda não tiver sido atualizado) contra o espelho ANTIGO (congelado de
-            // propósito enquanto o conflito esteve pendente) -- as duas pontas pareceriam "diferentes
-            // dele" e isso reacenderia o MESMO conflito que o usuário já tinha acabado de resolver.
-            vitalFinal = vitalLocalAgora;
-            vitalResolvidoRecentemente = false;
-        } else if (conflitoVitalPendenteTelegram) {
-            vitalFinal = vitalRemoto || espelhoVital || vitalLocalAgora;
-            vitalSeguroParaAplicar = false;
-        } else if (!espelhoVital) {
-            // 1ª sincronização de vital neste aparelho.
-            if (!vitalRemoto || vitalEhPristino(vitalLocalAgora)) {
-                vitalFinal = vitalRemoto || vitalLocalAgora; // nada pra perder -- adota a nuvem (ou publica a própria, se a nuvem também não tem nada ainda)
-            } else {
-                definirConflitoVitalPendenteTelegram(vitalLocalAgora, vitalRemoto);
-                vitalFinal = vitalRemoto; // preserva a nuvem como está -- não decide nada ainda
-                vitalSeguroParaAplicar = false;
-            }
-        } else {
-            const localMudou = !vitalIguais(vitalLocalAgora, espelhoVital);
-            const remotoMudou = vitalRemoto ? !vitalIguais(vitalRemoto, espelhoVital) : false;
-            if (localMudou && remotoMudou) {
-                definirConflitoVitalPendenteTelegram(vitalLocalAgora, vitalRemoto);
-                vitalFinal = vitalRemoto; // preserva a nuvem como está -- não decide nada ainda
-                vitalSeguroParaAplicar = false;
-            } else if (remotoMudou) {
-                vitalFinal = vitalRemoto; // só a nuvem mudou -- adota em silêncio, sem conflito de verdade
-            } else {
-                vitalFinal = vitalLocalAgora; // só este aparelho mudou (ou nada mudou em nenhum dos dois lados)
-            }
-        }
-
-        const progressoFinal = {
-            itens: itensFinal, srsItens: srsFinal, srsRevisoesLog: logFinal, stats: statsFinal, biblioteca: bibliotecaFinal,
-            objetivos: objetivosFinal, recompensas: recompensasFinal, lembretes: lembretesFinal, historicoConquistas: conquistasFinal,
-            chefoes: chefoesContentFinal,
-            lancamentos: lancamentosFinal, metas: metasFinal, categoriasFinancas: categoriasFinal,
-            contasFixas: contasFixasFinal, orcamentos: orcamentosFinal, historicoInvestimentos: historicoInvestFinal,
-            vital: vitalFinal
-        };
-
-        if (JSON.stringify(progressoFinal) !== JSON.stringify(remoto)) {
-            await escreverDocumentoMarcadoTelegram(api, TAG_PROGRESSO_TELEGRAM, ARQUIVO_PROGRESSO_TELEGRAM, progressoFinal, "Progresso do RPG HARDCORE: missões, XP, cards de revisão e biblioteca");
-        }
-
-        // --- Aplica de volta em "dados" (sempre como dado puro -- nunca repete os efeitos colaterais
-        // --- de alternarItem/processarRevisaoSRS, que já aconteceram no aparelho que originou a mudança) ---
-        aplicarItensSincronizados(itensFinal);
-        aplicarSrsItemsSincronizados(srsFinal);
-        dados.srsRevisoesLog = logFinal;
-        dados.pontosAcumulados = pontosFinal;
-        dados.maestriaAcumulada = maestriaFinal;
-        aplicarBibliotecaSincronizada(bibliotecaFinal);
-        aplicarObjetivosSincronizados(objetivosFinal);
-        dados.recompensas = aplicarListaSimplesSincronizada(recompensasFinal, dados.recompensas);
-        aplicarLembretesSincronizados(lembretesFinal);
-        dados.historicoConquistas = aplicarListaSimplesSincronizada(conquistasFinal, dados.historicoConquistas);
-        aplicarChefoesSincronizados(chefoesContentFinal, danoChefoesFinal);
-        dados.financas.lancamentos = aplicarListaSimplesSincronizada(lancamentosFinal, dados.financas.lancamentos);
-        dados.financas.metas = aplicarListaSimplesSincronizada(metasFinal, dados.financas.metas);
-        dados.financas.categorias = mapaParaCategorias(categoriasFinal, dados.financas.categorias);
-        aplicarContasFixasSincronizadas(contasFixasFinal);
-        dados.financas.orcamentos = mapaParaOrcamentos(orcamentosFinal);
-        aplicarHistoricoInvestimentosSincronizado(historicoInvestFinal, dados.financas.investimentos.historico);
-        // Só aplica se NÃO tiver um conflito recém-detectado/pendente (ver vitalSeguroParaAplicar) --
-        // nunca sobrescreve o HP local sem o usuário ter escolhido no modal.
-        if (vitalSeguroParaAplicar) {
-            const hpAntesDoApply = dados.hp;
-            dados.hp = vitalFinal.hp;
-            dados.maxHp = vitalFinal.maxHp;
-            dados.streakAtual = vitalFinal.streakAtual;
-            dados.streakRecorde = vitalFinal.streakRecorde;
-            dados.historicoDiario = vitalFinal.historicoDiario;
-            dados.ultimaData = vitalFinal.ultimaData;
-            if (dados.hp !== hpAntesDoApply) verificarGameOver();
-        }
-
-        estado.espelhoProgresso = progressoFinal;
-        // NUNCA avança o espelho de vital enquanto o conflito não for resolvido -- conflitoVitalPendenteTelegram
-        // é só em memória (não sobrevive a um reload), então se o espelho tivesse avançado pra vitalRemoto
-        // aqui, um reload no meio do conflito faria a PRÓXIMA sincronização achar que só o lado local
-        // mudou (já que o remoto bateria com o espelho "avançado") e resolver sozinho pra local, sem
-        // nunca ter perguntado. Mantém o espelho MESMO que estava antes até a escolha de verdade chegar.
-        if (!vitalSeguroParaAplicar) estado.espelhoProgresso.vital = espelhoVital;
-        estado.hadChaves.itens = Object.keys(itensFinal).filter(k => !itensFinal[k].removido);
-        estado.hadChaves.srsItens = Object.keys(srsFinal).filter(k => !srsFinal[k].removido);
-        estado.hadChaves.biblioteca = Object.keys(bibliotecaFinal).filter(k => !bibliotecaFinal[k].removido);
-        estado.hadChaves.objetivos = Object.keys(objetivosFinal).filter(k => !objetivosFinal[k].removido);
-        estado.hadChaves.recompensas = Object.keys(recompensasFinal).filter(k => !recompensasFinal[k].removido);
-        estado.hadChaves.lembretes = Object.keys(lembretesFinal).filter(k => !lembretesFinal[k].removido);
-        estado.hadChaves.historicoConquistas = Object.keys(conquistasFinal).filter(k => !conquistasFinal[k].removido);
-        estado.hadChaves.chefoes = Object.keys(chefoesContentFinal).filter(k => !chefoesContentFinal[k].removido);
-        estado.hadChaves.lancamentos = Object.keys(lancamentosFinal).filter(k => !lancamentosFinal[k].removido);
-        estado.hadChaves.metas = Object.keys(metasFinal).filter(k => !metasFinal[k].removido);
-        estado.hadChaves.categoriasFinancas = Object.keys(categoriasFinal).filter(k => !categoriasFinal[k].removido);
-        estado.hadChaves.contasFixas = Object.keys(contasFixasFinal).filter(k => !contasFixasFinal[k].removido);
-        estado.hadChaves.orcamentos = Object.keys(orcamentosFinal).filter(k => !orcamentosFinal[k].removido);
-        estado.hadChaves.historicoInvestimentos = Object.keys(historicoInvestFinal).filter(k => !historicoInvestFinal[k].removido);
-        estado.statsNoUltimoSync = { pontosAcumulados: pontosFinal, maestriaAcumulada: maestriaFinal, danoChefoes: danoChefoesFinal };
-        estado.statsPublicado = { pontosAcumulados: deltaPontos, maestriaAcumulada: deltaMaestria, danoChefoes: deltaDanoChefoes };
-        salvarEstadoSyncTelegram(estado);
-
-        // NOVO: marca o sucesso da sincronização ANTES de salvar()/atualizar() -- a sincronização em
-        // si (ler, mesclar, escrever, aplicar em "dados") já terminou de verdade neste ponto; o que
-        // salvar() faz depois (re-renderizar a tela) é uma preocupação separada, e uma falha ali (ex:
-        // uma biblioteca de gráfico que não carregou) não deveria fazer uma sincronização que
-        // funcionou perfeitamente aparecer como "falhou" no log/na UI.
-        telegramConectado = true;
-        telegramUltimaSincronizacaoEm = agora;
-        telegramUltimoErro = null;
-        salvar();
-    } catch (e) {
-        console.error("Sincronização com o Telegram falhou:", e);
-        telegramUltimoErro = { mensagem: erroTelegram(e), em: Date.now() };
-    } finally {
-        sincronizandoTelegram = false;
-        atualizarUiSincronizacaoTelegram();
-        atualizarUiConflitoVitalTelegram();
-    }
-}
-
-const TAG_POSICOES_TELEGRAM = "#spp_posicoes";
-const ARQUIVO_POSICOES_TELEGRAM = "spp-posicoes.json";
-let sincronizandoPosicoesTelegram = false;
-
-// Sincronização SEPARADA e leve da posição de leitura -- de propósito fora do documento "progresso"
-// (ver cabeçalho da seção): uma virada de página chama salvar() igual a qualquer outra mudança, e
-// subir o documento pesado (missões/cards/log/biblioteca) a cada página seria desperdício. Só os
-// livros já migrados (chaveConteudo) entram -- mesmo critério do resto da Biblioteca.
-async function executarSyncPosicoesTelegram() {
-    if (sincronizandoPosicoesTelegram) return;
-    const credenciais = obterCredenciaisTelegram();
-    const sessao = obterSessaoTelegram();
-    if (!credenciais || !sessao) return;
-    sincronizandoPosicoesTelegram = true;
-    try {
-        const mod = await carregarTeleproto();
-        const cliente = await obterClienteTelegramConectado(mod, credenciais, sessao);
-        const api = criarApiTelegram(mod, cliente);
-        const agora = Date.now();
-        const estado = obterEstadoSyncTelegram();
-
-        const remoto = (await lerDocumentoMarcadoTelegram(api, TAG_POSICOES_TELEGRAM, ARQUIVO_POSICOES_TELEGRAM)) || {};
-
-        const atual = {};
-        for (const livro of dados.biblioteca) {
-            if (!livro.chaveConteudo) continue;
-            atual[livro.chaveConteudo] = { pagina: livro.paginaAtual || 1 };
-        }
-        const { doc: comMudancas } = calcularMudancasLocais(estado.espelhoPosicoes || {}, atual, estado.hadChavesPosicoes || [], agoraOuSeedTelegram(estado.hadChavesPosicoes, agora), (a, b) => a.pagina === b.pagina);
-        const posicoesFinal = mergerPosicoesLeitura(remoto, comMudancas);
-
-        if (JSON.stringify(posicoesFinal) !== JSON.stringify(remoto)) {
-            await escreverDocumentoMarcadoTelegram(api, TAG_POSICOES_TELEGRAM, ARQUIVO_POSICOES_TELEGRAM, posicoesFinal, "Posições de leitura do RPG HARDCORE");
-        }
-
-        for (const livro of dados.biblioteca) {
-            if (!livro.chaveConteudo) continue;
-            const sincronizado = posicoesFinal[livro.chaveConteudo];
-            if (sincronizado && !sincronizado.removido) livro.paginaAtual = sincronizado.pagina;
-        }
-
-        estado.espelhoPosicoes = posicoesFinal;
-        estado.hadChavesPosicoes = Object.keys(posicoesFinal).filter(k => !posicoesFinal[k].removido);
-        salvarEstadoSyncTelegram(estado);
-        salvar();
-    } catch (e) {
-        console.error("Sincronização de posições com o Telegram falhou:", e);
-    } finally {
-        sincronizandoPosicoesTelegram = false;
-    }
-}
-
-let syncPosicoesTelegramPendente = null;
-const SYNC_POSICOES_TELEGRAM_DEBOUNCE_MS = 3000; // bem mais curto que o do progresso -- é um documento pequeno
-
-// Versão genérica de calcularMudancasLocaisItens/SrsItems: registros simples (sem campo-mapa nem
-// grupos independentes) -- usada pelas anotações da Biblioteca (cada uma é IMUTÁVEL depois de criada,
-// só existe adicionar/remover -- ver removerAnotacao -- então não corre risco de write-skew de campo).
-function calcularMudancasLocais(espelho, atual, hadChaves, agora, iguais) {
-    const doc = { ...espelho };
-    let mudou = false;
-    const hadSet = new Set(hadChaves);
-    for (const [chave, item] of Object.entries(atual)) {
-        const existente = doc[chave];
-        if (existente && !existente.removido && iguais(existente, item)) continue;
-        if (existente && !hadSet.has(chave) && !existente.removido) continue;
-        doc[chave] = { ...item, removido: false, atualizadoEm: agora };
-        mudou = true;
-    }
-    for (const chave of hadChaves) {
-        const existente = doc[chave];
-        if (!atual[chave] && existente && !existente.removido) {
-            doc[chave] = { ...existente, removido: true, atualizadoEm: agora };
-            mudou = true;
-        }
-    }
-    return { doc, mudou };
-}
-
-// --- Biblioteca: organização (título/prateleira/concluído) + anotações, chaveadas por chaveConteudo
-// --- (não o id local, aleatório por aparelho -- ver calcularChaveConteudoLivro). capaDataUrl é
-// --- excluído de propósito: é derivada do próprio arquivo (cada aparelho gera a sua ao baixar/abrir),
-// --- sincronizar o data: URI só infla o documento sem necessidade. ---
-const CAMPOS_ORGANIZACAO_BIBLIOTECA = ["titulo", "prateleira", "concluido", "dataConclusao", "tipo", "formatoMobi", "dataUpload"];
-
-function arrayAnotacoesParaMapa(anotacoes) {
-    const mapa = {};
-    for (const a of (anotacoes || [])) mapa[String(a.id)] = { ...a, removido: false };
-    return mapa;
-}
-// Anotações novas (vindas de outro aparelho) entram no INÍCIO -- mesma convenção de unshift usada ao
-// criar uma anotação localmente (ver adicionarAnotacao).
-function mapaParaArrayAnotacoes(mapa, ordemLocalAtual) {
-    const vistos = new Set();
-    const resultado = [];
-    for (const a of (ordemLocalAtual || [])) {
-        const chave = String(a.id);
-        vistos.add(chave);
-        const atualizado = mapa[chave];
-        if (atualizado && !atualizado.removido) resultado.push(atualizado);
-    }
-    const novas = Object.entries(mapa).filter(([chave, a]) => !vistos.has(chave) && !a.removido).map(([, a]) => a);
-    return [...novas, ...resultado];
-}
-const iguaisConteudoAnotacao = (a, b) => a.trecho === b.trecho && a.nota === b.nota && a.local === b.local;
-
-// "anotacoesHad" fica guardado DENTRO do espelho de cada livro (bookkeeping de sincronização, nunca
-// no dados.biblioteca ao vivo) pra saber quais anotações este aparelho já conhecia da última vez.
-function calcularMudancasLocaisBiblioteca(espelho, atual, hadChaves, agora, iguaisOrganizacao) {
-    const doc = { ...espelho };
-    let mudou = false;
-    const hadSet = new Set(hadChaves);
-
-    for (const [chave, livro] of Object.entries(atual)) {
-        const existente = doc[chave];
-        const anotacoesAtuais = arrayAnotacoesParaMapa(livro.anotacoes);
-        const { doc: anotacoesMescladas, mudou: anotacoesMudaram } = calcularMudancasLocais(
-            existente ? (existente.anotacoes || {}) : {}, anotacoesAtuais,
-            existente ? (existente.anotacoesHad || []) : [], agora, iguaisConteudoAnotacao
-        );
-        if (existente && !existente.removido && iguaisOrganizacao(existente, livro)) {
-            if (anotacoesMudaram) {
-                doc[chave] = { ...existente, anotacoes: anotacoesMescladas, anotacoesHad: Object.keys(anotacoesAtuais) };
-                mudou = true;
-            }
-            continue;
-        }
-        if (existente && !hadSet.has(chave) && !existente.removido) continue;
-        doc[chave] = { ...livro, anotacoes: anotacoesMescladas, anotacoesHad: Object.keys(anotacoesAtuais), removido: false, atualizadoEm: agora };
-        mudou = true;
-    }
-    for (const chave of hadChaves) {
-        const existente = doc[chave];
-        if (!atual[chave] && existente && !existente.removido) {
-            doc[chave] = { ...existente, removido: true, atualizadoEm: agora };
-            mudou = true;
-        }
-    }
-    return { doc, mudou };
-}
-
-function mergerBiblioteca(mapaA, mapaB) {
-    const out = {};
-    for (const chave of new Set([...Object.keys(mapaA), ...Object.keys(mapaB)])) {
-        const a = mapaA[chave], b = mapaB[chave];
-        if (a && !b) { out[chave] = a; continue; }
-        if (b && !a) { out[chave] = b; continue; }
-        const maisRecente = (b.atualizadoEm > a.atualizadoEm) ? b : a;
-        out[chave] = { ...maisRecente, anotacoes: mergerPorChaveMaisRecente(a.anotacoes || {}, b.anotacoes || {}) };
-    }
-    return out;
-}
-
-// --- Objetivos + marcos: mesmo padrão de conteúdo + sub-estrutura independente de itens/feitoEm e
-// --- biblioteca/anotações (editar o objetivo não pode perder marcos concluídos em outro aparelho, e
-// --- vice-versa). Marcos não têm recorrência (sem reset diário), então um latest-wins simples por
-// --- marco (via calcularMudancasLocais/mergerPorChaveMaisRecente genéricos) já é suficiente -- não
-// --- precisam do tratamento por data do feitoEm das missões. ---
-const CAMPOS_CONTEUDO_OBJETIVO = ["titulo", "tipo", "prazo", "concluido"];
-function objetivosIguaisPorConteudo(a, b) { return CAMPOS_CONTEUDO_OBJETIVO.every(c => JSON.stringify(a[c]) === JSON.stringify(b[c])); }
-const iguaisConteudoMarco = (a, b) => a.texto === b.texto && a.feito === b.feito;
-
-function calcularMudancasLocaisObjetivos(espelho, atual, hadChaves, agora, iguaisConteudo) {
-    const doc = { ...espelho };
-    let mudou = false;
-    const hadSet = new Set(hadChaves);
-    for (const [chave, obj] of Object.entries(atual)) {
-        const existente = doc[chave];
-        const marcosAtuais = arrayAnotacoesParaMapa(obj.marcos); // função genérica (chaveia por .id) -- reaproveitada
-        const { doc: marcosMesclados, mudou: marcosMudaram } = calcularMudancasLocais(
-            existente ? (existente.marcos || {}) : {}, marcosAtuais,
-            existente ? (existente.marcosHad || []) : [], agora, iguaisConteudoMarco
-        );
-        if (existente && !existente.removido && iguaisConteudo(existente, obj)) {
-            if (marcosMudaram) {
-                doc[chave] = { ...existente, marcos: marcosMesclados, marcosHad: Object.keys(marcosAtuais) };
-                mudou = true;
-            }
-            continue;
-        }
-        if (existente && !hadSet.has(chave) && !existente.removido) continue;
-        doc[chave] = { ...obj, marcos: marcosMesclados, marcosHad: Object.keys(marcosAtuais), removido: false, atualizadoEm: agora };
-        mudou = true;
-    }
-    for (const chave of hadChaves) {
-        const existente = doc[chave];
-        if (!atual[chave] && existente && !existente.removido) {
-            doc[chave] = { ...existente, removido: true, atualizadoEm: agora };
-            mudou = true;
-        }
-    }
-    return { doc, mudou };
-}
-
-function mergerObjetivos(mapaA, mapaB) {
-    const out = {};
-    for (const chave of new Set([...Object.keys(mapaA), ...Object.keys(mapaB)])) {
-        const a = mapaA[chave], b = mapaB[chave];
-        if (a && !b) { out[chave] = a; continue; }
-        if (b && !a) { out[chave] = b; continue; }
-        const maisRecente = (b.atualizadoEm > a.atualizadoEm) ? b : a;
-        out[chave] = { ...maisRecente, marcos: mergerPorChaveMaisRecente(a.marcos || {}, b.marcos || {}) };
-    }
-    return out;
-}
-
-// Aplica de volta em dados.objetivos -- mesmo princípio de aplicarItensSincronizados/
-// aplicarBibliotecaSincronizada (dado puro, preserva o que é local).
-function aplicarObjetivosSincronizados(objetivosFinalMapa) {
+function aplicarObjetivosSincronizados(se, objetivosFinalMapa) {
     const vistos = new Set();
     const resultado = [];
     for (const objLocal of dados.objetivos) {
@@ -8906,33 +7837,16 @@ function aplicarObjetivosSincronizados(objetivosFinalMapa) {
         vistos.add(chave);
         const sincronizado = objetivosFinalMapa[chave];
         if (!sincronizado || sincronizado.removido) continue;
-        resultado.push({ ...objLocal, ...selecionarCampos(sincronizado, CAMPOS_CONTEUDO_OBJETIVO), marcos: mapaParaArrayAnotacoes(sincronizado.marcos || {}, objLocal.marcos) });
+        resultado.push({ ...objLocal, ...se.selecionarCampos(sincronizado, se.CAMPOS_CONTEUDO_OBJETIVO), marcos: se.mapaParaArrayAnotacoes(sincronizado.marcos || {}, objLocal.marcos) });
     }
     for (const [chave, sincronizado] of Object.entries(objetivosFinalMapa)) {
         if (vistos.has(chave) || sincronizado.removido) continue;
-        resultado.push({ id: sincronizado.id, ...selecionarCampos(sincronizado, CAMPOS_CONTEUDO_OBJETIVO), marcos: mapaParaArrayAnotacoes(sincronizado.marcos || {}, []) });
+        resultado.push({ id: sincronizado.id, ...se.selecionarCampos(sincronizado, se.CAMPOS_CONTEUDO_OBJETIVO), marcos: se.mapaParaArrayAnotacoes(sincronizado.marcos || {}, []) });
     }
     dados.objetivos = resultado;
 }
 
-// --- Recompensas, lembretes e histórico de conquistas: todos "imutáveis depois de criados" (só
-// --- existe adicionar/remover -- confirmado lendo o código, nenhum tem função de editar), então
-// --- reaproveitam calcularMudancasLocais/mergerPorChaveMaisRecente genéricos direto, sem nenhuma
-// --- lógica nova -- só a conversão array<->mapa (e, pra lembretes, achatar o agrupamento por data). ---
-
-function aplicarListaSimplesSincronizada(listaFinalMapa, arrayLocalAtual) {
-    return mapaParaArrayAnotacoes(listaFinalMapa, arrayLocalAtual);
-}
-
-// Lembretes são {data: [itens]} -- achata pra {id: {...item, data}} pra sincronizar como um mapa só,
-// e reagrupa por data ao aplicar de volta.
-function lembretesParaMapa(lembretes) {
-    const mapa = {};
-    for (const [data, itens] of Object.entries(lembretes || {})) {
-        for (const item of itens) mapa[String(item.id)] = { ...item, data, removido: false };
-    }
-    return mapa;
-}
+// Lembretes são {data: [itens]} -- não precisa de `se` (nenhum campo selecionado via sync-engine.js aqui).
 function aplicarLembretesSincronizados(lembretesFinalMapa) {
     const porData = {};
     for (const [, item] of Object.entries(lembretesFinalMapa)) {
@@ -8944,44 +7858,9 @@ function aplicarLembretesSincronizados(lembretesFinalMapa) {
     dados.lembretes = porData;
 }
 
-// --- Chefões: conteúdo (nome/maxHp/estado/dataSelado/respawnEm) por latest-wins simples, igual
-// --- recompensas/lembretes -- HP fica de fora de propósito (CAMPOS_CONTEUDO_CHEFAO), porque não é
-// --- "conteúdo editado", é um total que precisa SOMAR dano vindo de missões em aparelhos diferentes
-// --- (ver deltaDanoChefoes/danoChefoesFinal em executarSyncTelegram, mesmo mecanismo de
-// --- pontosAcumulados/maestriaAcumulada, chaveado por chefaoId). ---
-const CAMPOS_CONTEUDO_CHEFAO = ["nome", "maxHp", "estado", "dataSelado", "respawnEm"];
-function chefoesIguaisPorConteudo(a, b) { return CAMPOS_CONTEUDO_CHEFAO.every(c => JSON.stringify(a[c]) === JSON.stringify(b[c])); }
-
-// A SOMA do dano de dois aparelhos pode zerar o HP sem que NENHUM dos dois, individualmente, tenha
-// visto isso acontecer (cada um só aplicou uma PARTE do dano -- aplicarDanoChefao só sela quando a
-// PRÓPRIA conta dele bate em 0). Completa a transição AQUI, no CONTEÚDO que vai ser publicado -- se
-// isso fosse feito só ao aplicar em "dados" (local), o documento no Telegram continuaria dizendo
-// "ativo" pra sempre, e TODO aparelho que sincronizasse depois ia detectar a mesma transição de novo
-// e duplicar a conquista. Sem repetir o modal de boss derrotado (aviso pontual de quem desferiu o
-// golpe final, não um dado de sincronização). Simétrico pra reverter (HP>0 mas conteúdo ainda diz
-// "selado"). NUNCA re-soma pontosAcumulados aqui -- o dano em si já foi contabilizado separadamente,
-// no aparelho de origem.
-function completarTransicaoChefoes(chefoesContentFinal, danoChefoesFinal, agora) {
-    const out = {};
-    for (const [chave, chefao] of Object.entries(chefoesContentFinal)) {
-        if (chefao.removido) { out[chave] = chefao; continue; }
-        const hp = Math.max(0, Math.min(chefao.maxHp, chefao.maxHp - (danoChefoesFinal[chave] || 0)));
-        if (hp === 0 && chefao.estado === "ativo") {
-            out[chave] = { ...chefao, estado: "selado", dataSelado: new Date(agora).toISOString(), respawnEm: new Date(agora + DIAS_RESPAWN_CHEFAO * 24 * 60 * 60 * 1000).toISOString(), atualizadoEm: agora };
-            dados.historicoConquistas.unshift({ id: agora + "_chefao_" + chave, titulo: chefao.nome, tipo: "Chefão", dataConclusao: new Date(agora).toLocaleDateString(), passos: [] });
-        } else if (hp > 0 && chefao.estado === "selado") {
-            out[chave] = { ...chefao, estado: "ativo", dataSelado: null, respawnEm: null, atualizadoEm: agora };
-        } else {
-            out[chave] = chefao;
-        }
-    }
-    return out;
-}
-
-// Aplica de volta em dados.chefoes: conteúdo (já com a transição completada, acima) por merge
-// normal, HP SEMPRE recomputado a partir de danoChefoesFinal (nunca copiado do snapshot de
-// conteúdo, que não inclui hp).
-function aplicarChefoesSincronizados(chefoesContentFinalMapa, danoChefoesFinal) {
+// Conteúdo (já com a transição ativo<->selado completada em sync-engine.js) por merge normal, HP
+// SEMPRE recomputado a partir de danoChefoesFinal (nunca copiado do snapshot de conteúdo, que não inclui hp).
+function aplicarChefoesSincronizados(se, chefoesContentFinalMapa, danoChefoesFinal) {
     function comHp(base) {
         const hp = Math.max(0, Math.min(base.maxHp, base.maxHp - (danoChefoesFinal[String(base.id)] || 0)));
         return { ...base, hp };
@@ -8993,58 +7872,17 @@ function aplicarChefoesSincronizados(chefoesContentFinalMapa, danoChefoesFinal) 
         vistos.add(chave);
         const sincronizado = chefoesContentFinalMapa[chave];
         if (!sincronizado || sincronizado.removido) continue;
-        resultado.push(comHp({ ...chefaoLocal, ...selecionarCampos(sincronizado, CAMPOS_CONTEUDO_CHEFAO) }));
+        resultado.push(comHp({ ...chefaoLocal, ...se.selecionarCampos(sincronizado, se.CAMPOS_CONTEUDO_CHEFAO) }));
     }
     for (const [chave, sincronizado] of Object.entries(chefoesContentFinalMapa)) {
         if (vistos.has(chave) || sincronizado.removido) continue;
-        resultado.push(comHp({ id: sincronizado.id, ...selecionarCampos(sincronizado, CAMPOS_CONTEUDO_CHEFAO) }));
+        resultado.push(comHp({ id: sincronizado.id, ...se.selecionarCampos(sincronizado, se.CAMPOS_CONTEUDO_CHEFAO) }));
     }
     dados.chefoes = resultado;
 }
 
-// --- Finanças: lançamentos e metas são imutáveis-ou-raramente-editados (reaproveitam
-// --- calcularMudancasLocais/mergerPorChaveMaisRecente genéricos direto, igual recompensas);
-// --- categorias é uma lista de STRINGS simples (sem id -- a própria string é a chave); contasFixas
-// --- precisa de conteúdo+agendamento separados (marcarContaFixaPaga só muda agendamento, uma edição
-// --- de nome/valor concorrente não pode se perder, nem o contrário -- mesmo padrão de SRS, ver
-// --- calcularMudancasLocaisComAgendamento/mergerComAgendamento genéricos acima); orçamentos é um
-// --- mapa {categoria: limite}; investimentos.historico sincroniza o BRUTO (valorTotal/aporte) como
-// --- imutável, mas rendimentoValor/rendimentoPercentual são SEMPRE recalculados depois do merge
-// --- (nunca confiados do que cada aparelho calculou sozinho, baseado só no que ELE conhecia como
-// --- "registro anterior" -- depois de mesclar com outro aparelho, o predecessor de verdade na linha
-// --- do tempo pode ser outro). _penalidadesOrcamento e penalizouVencimento ficam de fora da conta de
-// --- HP (-15/-10) de propósito: até o HP em si ser sincronizado (última categoria do plano), cada
-// --- aparelho continua controlando sozinho se já aplicou a própria penalidade.
-function categoriasParaMapa(categorias) {
-    const mapa = {};
-    for (const nome of (categorias || [])) mapa[nome] = { nome, removido: false };
-    return mapa;
-}
-// Categoria nova (de outro aparelho) entra no FIM -- mesma convenção de adicionarCategoriaFinancas (push).
-function mapaParaCategorias(mapa, ordemLocalAtual) {
-    const vistos = new Set();
-    const resultado = [];
-    for (const nome of (ordemLocalAtual || [])) {
-        vistos.add(nome);
-        const atualizado = mapa[nome];
-        if (atualizado && !atualizado.removido) resultado.push(nome);
-    }
-    for (const [nome, registro] of Object.entries(mapa)) {
-        if (!vistos.has(nome) && !registro.removido) resultado.push(nome);
-    }
-    return resultado;
-}
-
-const CAMPOS_CONTEUDO_CONTA_FIXA = ["nome", "valor", "diaVencimento", "categoria"];
-const CAMPOS_AGENDAMENTO_CONTA_FIXA = ["proximoVencimento", "penalizouVencimento"];
-function calcularMudancasLocaisContasFixas(espelho, atual, hadChaves, agora) {
-    return calcularMudancasLocaisComAgendamento(espelho, atual, hadChaves, agora, CAMPOS_CONTEUDO_CONTA_FIXA, CAMPOS_AGENDAMENTO_CONTA_FIXA);
-}
-function mergerContasFixas(mapaA, mapaB) {
-    return mergerComAgendamento(mapaA, mapaB, CAMPOS_CONTEUDO_CONTA_FIXA, CAMPOS_AGENDAMENTO_CONTA_FIXA);
-}
-function aplicarContasFixasSincronizadas(contasFixasFinalMapa) {
-    const camposTodos = [...CAMPOS_CONTEUDO_CONTA_FIXA, ...CAMPOS_AGENDAMENTO_CONTA_FIXA];
+function aplicarContasFixasSincronizadas(se, contasFixasFinalMapa) {
+    const camposTodos = [...se.CAMPOS_CONTEUDO_CONTA_FIXA, ...se.CAMPOS_AGENDAMENTO_CONTA_FIXA];
     const vistos = new Set();
     const resultado = [];
     for (const contaLocal of dados.financas.contasFixas) {
@@ -9052,120 +7890,151 @@ function aplicarContasFixasSincronizadas(contasFixasFinalMapa) {
         vistos.add(chave);
         const sincronizado = contasFixasFinalMapa[chave];
         if (!sincronizado || sincronizado.removido) continue;
-        resultado.push({ ...contaLocal, ...selecionarCampos(sincronizado, camposTodos) });
+        resultado.push({ ...contaLocal, ...se.selecionarCampos(sincronizado, camposTodos) });
     }
     for (const [chave, sincronizado] of Object.entries(contasFixasFinalMapa)) {
         if (vistos.has(chave) || sincronizado.removido) continue;
-        resultado.push({ id: sincronizado.id, ...selecionarCampos(sincronizado, camposTodos) });
+        resultado.push({ id: sincronizado.id, ...se.selecionarCampos(sincronizado, camposTodos) });
     }
     dados.financas.contasFixas = resultado;
 }
 
-function orcamentosParaMapa(orcamentos) {
-    const mapa = {};
-    for (const [categoria, valor] of Object.entries(orcamentos || {})) mapa[categoria] = { valor, removido: false };
-    return mapa;
+function aplicarHistoricoInvestimentosSincronizado(se, historicoFinalMapa, arrayLocalAtual) {
+    const bruto = se.mapaParaArrayAnotacoes(historicoFinalMapa, arrayLocalAtual);
+    dados.financas.investimentos.historico = se.recalcularHistoricoInvestimentos(bruto);
 }
-function mapaParaOrcamentos(mapa) {
-    const out = {};
-    for (const [categoria, registro] of Object.entries(mapa)) {
-        if (!registro.removido) out[categoria] = registro.valor;
+
+// --- Uma passada de sincronização: monta `categoriasLocais` a partir de "dados" ao vivo, delega a
+// --- lógica de merge pra sync-engine.js, aplica o resultado de volta. Nunca roda em paralelo com ela
+// --- mesma (sincronizandoTelegram). ---
+async function executarSyncTelegram() {
+    if (sincronizandoTelegram) return;
+    const se = await carregarSyncEngine();
+    const credenciais = se.obterCredenciaisTelegram();
+    const sessao = se.obterSessaoTelegram();
+    if (!credenciais || !sessao) return;
+    sincronizandoTelegram = true;
+    try {
+        const mod = await se.carregarTeleproto();
+        const cliente = await se.obterClienteTelegramConectado(mod, credenciais, sessao, aoMudarTelegramPush);
+        const api = se.criarApiTelegram(mod, cliente);
+        const agora = Date.now();
+        const meuId = obterIdDispositivoSync();
+        const estado = se.obterEstadoSyncTelegram();
+
+        const categoriasLocais = {
+            itens: dados.itens,
+            statsOwn: { pontosAcumulados: dados.pontosAcumulados, maestriaAcumulada: dados.maestriaAcumulada || {} },
+            srsItens: dados.srsItems,
+            srsRevisoesLog: dados.srsRevisoesLog || [],
+            chefoes: dados.chefoes,
+            biblioteca: dados.biblioteca,
+            objetivos: dados.objetivos,
+            recompensas: dados.recompensas,
+            lembretes: dados.lembretes,
+            historicoConquistas: dados.historicoConquistas,
+            lancamentos: dados.financas.lancamentos,
+            metas: dados.financas.metas,
+            categoriasFinancas: dados.financas.categorias,
+            contasFixas: dados.financas.contasFixas,
+            orcamentos: dados.financas.orcamentos,
+            historicoInvestimentos: dados.financas.investimentos.historico,
+            vital: vitalAtual()
+        };
+
+        const resultado = await se.sincronizarProgresso(api, estado, agora, meuId, categoriasLocais, { diasRespawnMs: DIAS_RESPAWN_CHEFAO * 24 * 60 * 60 * 1000 });
+
+        aplicarItensSincronizados(se, resultado.itensFinal);
+        aplicarSrsItemsSincronizados(se, resultado.srsFinal);
+        dados.srsRevisoesLog = resultado.logFinal;
+        dados.pontosAcumulados = resultado.pontosFinal;
+        dados.maestriaAcumulada = resultado.maestriaFinal;
+        aplicarBibliotecaSincronizada(se, resultado.bibliotecaFinal);
+        aplicarObjetivosSincronizados(se, resultado.objetivosFinal);
+        dados.recompensas = se.aplicarListaSimplesSincronizada(resultado.recompensasFinal, dados.recompensas);
+        aplicarLembretesSincronizados(resultado.lembretesFinal);
+        dados.historicoConquistas = se.aplicarListaSimplesSincronizada(resultado.conquistasFinal, dados.historicoConquistas);
+        aplicarChefoesSincronizados(se, resultado.chefoesContentFinal, resultado.danoChefoesFinal);
+        dados.financas.lancamentos = se.aplicarListaSimplesSincronizada(resultado.lancamentosFinal, dados.financas.lancamentos);
+        dados.financas.metas = se.aplicarListaSimplesSincronizada(resultado.metasFinal, dados.financas.metas);
+        dados.financas.categorias = se.mapaParaCategorias(resultado.categoriasFinancasFinal, dados.financas.categorias);
+        aplicarContasFixasSincronizadas(se, resultado.contasFixasFinal);
+        dados.financas.orcamentos = se.mapaParaOrcamentos(resultado.orcamentosFinal);
+        aplicarHistoricoInvestimentosSincronizado(se, resultado.historicoInvestFinal, dados.financas.investimentos.historico);
+
+        // Espelho local do conflito (ver declaração no topo da seção) -- atualizado toda passada,
+        // mesmo quando não há nenhum (vira null, fechando o modal se estava aberto por engano).
+        conflitoVitalPendenteTelegram = resultado.vitalConflict || null;
+        // Só aplica se NÃO tiver um conflito recém-detectado/pendente -- nunca sobrescreve o HP local
+        // sem o usuário ter escolhido no modal.
+        if (resultado.vitalSeguroParaAplicar) {
+            const hpAntesDoApply = dados.hp;
+            dados.hp = resultado.vitalFinal.hp;
+            dados.maxHp = resultado.vitalFinal.maxHp;
+            dados.streakAtual = resultado.vitalFinal.streakAtual;
+            dados.streakRecorde = resultado.vitalFinal.streakRecorde;
+            dados.historicoDiario = resultado.vitalFinal.historicoDiario;
+            dados.ultimaData = resultado.vitalFinal.ultimaData;
+            if (dados.hp !== hpAntesDoApply) verificarGameOver();
+        }
+
+        se.salvarEstadoSyncTelegram(resultado.estado);
+
+        // Marca o sucesso da sincronização ANTES de salvar()/atualizar() -- a sincronização em si já
+        // terminou de verdade neste ponto; uma falha no redesenho da tela não deveria aparecer como
+        // "sincronização falhou" no log/na UI.
+        telegramConectado = true;
+        telegramUltimaSincronizacaoEm = agora;
+        telegramUltimoErro = null;
+        salvar();
+    } catch (e) {
+        console.error("Sincronização com o Telegram falhou:", e);
+        telegramUltimoErro = { mensagem: se.erroTelegram(e), em: Date.now() };
+    } finally {
+        sincronizandoTelegram = false;
+        atualizarUiSincronizacaoTelegram();
+        atualizarUiConflitoVitalTelegram();
     }
-    return out;
 }
 
-const iguaisConteudoInvestimento = (a, b) => a.data === b.data && a.valorTotal === b.valorTotal && (a.aporte || 0) === (b.aporte || 0) && a.lancamentoId === b.lancamentoId;
-// Mesma fórmula de registrarAtualizacaoInvestimento, só que como um passo de NORMALIZAÇÃO pós-merge
-// -- cada aparelho só calculou o próprio rendimento contra o que ELE conhecia como último registro
-// no momento em que criou o seu; depois de mesclar com outro aparelho, o predecessor de verdade na
-// ordem cronológica pode ser outro, então o valor que cada um calculou sozinho não é confiável.
-function recalcularHistoricoInvestimentos(historico) {
-    const ordenado = [...historico].sort((a, b) => a.data.localeCompare(b.data) || a.id - b.id);
-    let anterior = null;
-    for (const h of ordenado) {
-        const aporte = h.aporte || 0;
-        h.rendimentoValor = anterior ? (h.valorTotal - anterior.valorTotal) - aporte : 0;
-        h.rendimentoPercentual = (anterior && anterior.valorTotal > 0) ? (h.rendimentoValor / anterior.valorTotal) * 100 : 0;
-        anterior = h;
+// Sincronização separada e leve da posição de leitura (ver sync-engine.js:sincronizarPosicoes).
+async function executarSyncPosicoesTelegram() {
+    if (sincronizandoPosicoesTelegram) return;
+    const se = await carregarSyncEngine();
+    const credenciais = se.obterCredenciaisTelegram();
+    const sessao = se.obterSessaoTelegram();
+    if (!credenciais || !sessao) return;
+    sincronizandoPosicoesTelegram = true;
+    try {
+        const mod = await se.carregarTeleproto();
+        const cliente = await se.obterClienteTelegramConectado(mod, credenciais, sessao, aoMudarTelegramPush);
+        const api = se.criarApiTelegram(mod, cliente);
+        const agora = Date.now();
+        const estado = se.obterEstadoSyncTelegram();
+
+        const atual = {};
+        for (const livro of dados.biblioteca) {
+            if (!livro.chaveConteudo) continue;
+            atual[livro.chaveConteudo] = { pagina: livro.paginaAtual || 1 };
+        }
+        const { estado: estadoAtualizado, posicoesFinal } = await se.sincronizarPosicoes(api, estado, agora, atual);
+
+        for (const livro of dados.biblioteca) {
+            if (!livro.chaveConteudo) continue;
+            const sincronizado = posicoesFinal[livro.chaveConteudo];
+            if (sincronizado && !sincronizado.removido) livro.paginaAtual = sincronizado.pagina;
+        }
+
+        se.salvarEstadoSyncTelegram(estadoAtualizado);
+        salvar();
+    } catch (e) {
+        console.error("Sincronização de posições com o Telegram falhou:", e);
+    } finally {
+        sincronizandoPosicoesTelegram = false;
     }
-    return ordenado;
 }
-function aplicarHistoricoInvestimentosSincronizado(historicoFinalMapa, arrayLocalAtual) {
-    const bruto = mapaParaArrayAnotacoes(historicoFinalMapa, arrayLocalAtual);
-    dados.financas.investimentos.historico = recalcularHistoricoInvestimentos(bruto);
-}
-
-// --- HP/streak/histórico diário: ÚLTIMA categoria, mas DIFERENTE de todas as outras -- aqui não dá
-// --- pra somar (duas quedas de HP por missão perdida, uma por aparelho, são o MESMO evento real
-// --- contado 2x -- resetDiario roda localmente em CADA aparelho, não é uma contribuição nova a cada
-// --- vez, como XP ou dano de chefão) nem pra aceitar latest-wins sem risco real (um aparelho
-// --- sobrescreveria HP genuíno e diferente do outro sem ninguém perceber). Por isso NUNCA mescla
-// --- sozinho quando os dois lados mudaram desde o último espelho confirmado -- mostra um modal
-// --- BLOQUEANTE (mesmo espírito do aviso de conflito do Drive, ver avisarConflitoSincronizacaoDrive,
-// --- só que aqui o "documento" em disputa é só este pacotinho: as outras categorias continuam
-// --- mesclando normalmente mesmo com um conflito de HP pendente).
-function vitalAtual() {
-    return { hp: dados.hp, maxHp: dados.maxHp, streakAtual: dados.streakAtual || 0, streakRecorde: dados.streakRecorde || 0, historicoDiario: dados.historicoDiario || [], ultimaData: dados.ultimaData || null };
-}
-function vitalIguais(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
-// "Pristino" = aparelho novo que nunca foi jogado -- só nesse caso é seguro adotar a versão da nuvem
-// em silêncio na 1ª sincronização (não existe nada local de valor pra perder). Qualquer HP/streak já
-// diferente do estado inicial conta como histórico real, mesmo numa 1ª sincronização.
-function vitalEhPristino(v) { return v.hp === v.maxHp && v.streakAtual === 0 && (!v.historicoDiario || v.historicoDiario.length === 0); }
-
-// { local, remoto } -- enquanto não-null, nem aplica nem publica nenhum dos dois: mostra o modal e
-// espera a escolha. Dado puro de propósito (sem tocar no DOM aqui) -- ver atualizarUiConflitoVitalTelegram
-// pra renderização, mesma separação já usada em atualizarUiSincronizacaoTelegram.
-let conflitoVitalPendenteTelegram = null;
-// true por UMA sincronização, logo depois da escolha do usuário -- ver comentário no ponto de uso,
-// dentro de executarSyncTelegram.
-let vitalResolvidoRecentemente = false;
-
-function definirConflitoVitalPendenteTelegram(local, remoto) {
-    conflitoVitalPendenteTelegram = { local, remoto };
-}
-function atualizarUiConflitoVitalTelegram() {
-    atualizarIndicadorNuvemTelegram(); // conflito pendente também muda o ☁ do cabeçalho -- mantém os dois em sincronia
-    const modal = document.getElementById("telegram-conflito-vital-modal");
-    if (!modal) return; // UI ainda não existe nessa página/versão
-    if (!conflitoVitalPendenteTelegram) { modal.classList.add("modal-oculto"); return; }
-    const { local, remoto } = conflitoVitalPendenteTelegram;
-    document.getElementById("conflito-vital-local-hp").innerText = `HP: ${local.hp} / ${local.maxHp}`;
-    document.getElementById("conflito-vital-local-streak").innerText = `Streak: ${local.streakAtual} (recorde: ${local.streakRecorde})`;
-    document.getElementById("conflito-vital-remoto-hp").innerText = `HP: ${remoto.hp} / ${remoto.maxHp}`;
-    document.getElementById("conflito-vital-remoto-streak").innerText = `Streak: ${remoto.streakAtual} (recorde: ${remoto.streakRecorde})`;
-    modal.classList.remove("modal-oculto");
-}
-// escolha: "local" (mantém este aparelho, sobrescreve a nuvem) ou "remoto" (adota a nuvem, sobrescreve este aparelho).
-function aplicarEscolhaConflitoVitalTelegram(escolha) {
-    if (!conflitoVitalPendenteTelegram) return;
-    const vencedor = escolha === "remoto" ? conflitoVitalPendenteTelegram.remoto : conflitoVitalPendenteTelegram.local;
-    dados.hp = vencedor.hp;
-    dados.maxHp = vencedor.maxHp;
-    dados.streakAtual = vencedor.streakAtual;
-    dados.streakRecorde = vencedor.streakRecorde;
-    dados.historicoDiario = vencedor.historicoDiario;
-    dados.ultimaData = vencedor.ultimaData;
-    conflitoVitalPendenteTelegram = null;
-    vitalResolvidoRecentemente = true;
-    atualizarUiConflitoVitalTelegram();
-    salvar();
-    verificarGameOver();
-    rodarResetDiarioEGameOverUmaVez(); // destrava, se tinha ficado represado esperando essa escolha
-    agendarSincronizacaoTelegram(); // publica a escolha pra nuvem (e pros outros aparelhos)
-}
-
-// Posições de leitura: documento separado e leve (atualiza a cada virada de página -- subir o
-// documento pesado de organização/anotações a cada página seria desperdício). Mapa simples
-// {chaveConteudo: {pagina, atualizadoEm}}, merge latest-wins direto.
-function mergerPosicoesLeitura(mapaA, mapaB) { return mergerPorChaveMaisRecente(mapaA, mapaB); }
 
 // --- UI: estado de conexão + modal de login em etapas ---
-
-let telegramConectado = false;
-let telegramUltimaSincronizacaoEm = null;
-let telegramUltimoErro = null; // { mensagem, em } da ÚLTIMA sincronização que falhou -- null assim que uma sincronização seguinte funcionar (ver executarSyncTelegram e atualizarIndicadorNuvemTelegram)
-let loginTelegramEmAndamento = null; // objeto devolvido por criarLoginTelegram(), vivo durante o modal
 
 function atualizarUiSincronizacaoTelegram() {
     const status = document.getElementById("telegram-sync-status");
@@ -9188,11 +8057,7 @@ function atualizarUiSincronizacaoTelegram() {
     atualizarIndicadorNuvemTelegram();
 }
 
-// Indicador ☁ visível no cabeçalho, em QUALQUER aba (igual ao Alexandria -- ver CloudStatus.kt/
-// web/src/cloud/status.ts no documento de referência): ☁✓ sincronizado, ☁↑ sincronizando,
-// ☁! precisa de atenção (erro OU conflito de HP/streak pendente). Escondido quando não conectado --
-// nada pra mostrar. Chamado daqui e de atualizarUiConflitoVitalTelegram -- juntas, essas duas funções
-// já cobrem todo ponto em que o estado de sincronização muda.
+// Indicador ☁ visível no cabeçalho, em QUALQUER aba. Escondido quando não conectado.
 function atualizarIndicadorNuvemTelegram() {
     const el = document.getElementById("indicador-nuvem-telegram");
     if (!el) return; // UI ainda não existe nessa página/versão
@@ -9217,9 +8082,41 @@ function atualizarIndicadorNuvemTelegram() {
     }
 }
 
-// Clique no indicador: se tem um conflito de HP pendente, abre o modal de escolha direto (mais útil
-// que só avisar); senão, só mostra a mesma informação do "title" (tooltip pode não aparecer bem no
-// celular, sem hover) via alert -- mesmo padrão simples já usado no resto do site.
+function atualizarUiConflitoVitalTelegram() {
+    atualizarIndicadorNuvemTelegram();
+    const modal = document.getElementById("telegram-conflito-vital-modal");
+    if (!modal) return; // UI ainda não existe nessa página/versão
+    if (!conflitoVitalPendenteTelegram) { modal.classList.add("modal-oculto"); return; }
+    const { local, remoto } = conflitoVitalPendenteTelegram;
+    document.getElementById("conflito-vital-local-hp").innerText = `HP: ${local.hp} / ${local.maxHp}`;
+    document.getElementById("conflito-vital-local-streak").innerText = `Streak: ${local.streakAtual} (recorde: ${local.streakRecorde})`;
+    document.getElementById("conflito-vital-remoto-hp").innerText = `HP: ${remoto.hp} / ${remoto.maxHp}`;
+    document.getElementById("conflito-vital-remoto-streak").innerText = `Streak: ${remoto.streakAtual} (recorde: ${remoto.streakRecorde})`;
+    modal.classList.remove("modal-oculto");
+}
+
+// escolha: "local" (mantém este aparelho) ou "remoto" (adota a nuvem).
+async function aplicarEscolhaConflitoVitalTelegram(escolha) {
+    if (!conflitoVitalPendenteTelegram) return;
+    const se = await carregarSyncEngine();
+    const vencedor = se.resolverConflitoVital(escolha);
+    if (!vencedor) return;
+    dados.hp = vencedor.hp;
+    dados.maxHp = vencedor.maxHp;
+    dados.streakAtual = vencedor.streakAtual;
+    dados.streakRecorde = vencedor.streakRecorde;
+    dados.historicoDiario = vencedor.historicoDiario;
+    dados.ultimaData = vencedor.ultimaData;
+    conflitoVitalPendenteTelegram = null;
+    atualizarUiConflitoVitalTelegram();
+    salvar();
+    verificarGameOver();
+    rodarResetDiarioEGameOverUmaVez(); // destrava, se tinha ficado represado esperando essa escolha
+    agendarSincronizacaoTelegram(); // publica a escolha pra nuvem (e pros outros aparelhos)
+}
+
+// Clique no indicador: se tem um conflito de HP pendente, abre o modal de escolha direto; senão, só
+// mostra a mesma informação do "title" via alert.
 function clicarIndicadorNuvemTelegram() {
     if (conflitoVitalPendenteTelegram) { atualizarUiConflitoVitalTelegram(); return; }
     const el = document.getElementById("indicador-nuvem-telegram");
@@ -9242,9 +8139,10 @@ function limparErroLoginTelegram() {
     document.getElementById("telegram-login-erro").classList.add("oculto");
 }
 
-function abrirModalLoginTelegram() {
+async function abrirModalLoginTelegram() {
     limparErroLoginTelegram();
-    const credenciaisSalvas = obterCredenciaisTelegram();
+    const se = await carregarSyncEngine();
+    const credenciaisSalvas = se.obterCredenciaisTelegram();
     if (credenciaisSalvas) {
         document.getElementById("telegram-input-api-id").value = credenciaisSalvas.apiId;
         document.getElementById("telegram-input-api-hash").value = credenciaisSalvas.apiHash;
@@ -9262,7 +8160,8 @@ async function telegramLoginContinuarCredenciais() {
     const apiId = document.getElementById("telegram-input-api-id").value.trim();
     const apiHash = document.getElementById("telegram-input-api-hash").value.trim();
     if (!apiId || !apiHash) { mostrarErroLoginTelegram("Preencha api_id e api_hash."); return; }
-    salvarCredenciaisTelegram(apiId, apiHash);
+    const se = await carregarSyncEngine();
+    se.salvarCredenciaisTelegram(apiId, apiHash);
     abrirEtapaLoginTelegram("telefone");
 }
 
@@ -9272,9 +8171,10 @@ async function telegramLoginEnviarCodigo() {
     if (!telefone) { mostrarErroLoginTelegram("Digite o número de telefone."); return; }
     abrirEtapaLoginTelegram("carregando");
     try {
-        const mod = await carregarTeleproto();
-        const credenciais = obterCredenciaisTelegram();
-        loginTelegramEmAndamento = criarLoginTelegram(mod, credenciais);
+        const se = await carregarSyncEngine();
+        const mod = await se.carregarTeleproto();
+        const credenciais = se.obterCredenciaisTelegram();
+        loginTelegramEmAndamento = se.criarLoginTelegram(mod, credenciais);
         const { porApp } = await loginTelegramEmAndamento.enviarCodigo(telefone);
         document.getElementById("telegram-texto-origem-codigo").textContent = porApp
             ? "Veja o código no seu app do Telegram (em outro aparelho já logado)."
@@ -9283,7 +8183,8 @@ async function telegramLoginEnviarCodigo() {
         abrirEtapaLoginTelegram("codigo");
     } catch (e) {
         abrirEtapaLoginTelegram("telefone");
-        mostrarErroLoginTelegram(erroTelegram(e));
+        const se = await carregarSyncEngine();
+        mostrarErroLoginTelegram(se.erroTelegram(e));
     }
 }
 
@@ -9302,7 +8203,8 @@ async function telegramLoginConfirmarCodigo() {
         }
     } catch (e) {
         abrirEtapaLoginTelegram("codigo");
-        mostrarErroLoginTelegram(erroTelegram(e));
+        const se = await carregarSyncEngine();
+        mostrarErroLoginTelegram(se.erroTelegram(e));
     }
 }
 
@@ -9316,13 +8218,15 @@ async function telegramLoginConfirmarSenha() {
         await finalizarLoginTelegram();
     } catch (e) {
         abrirEtapaLoginTelegram("senha");
-        mostrarErroLoginTelegram(erroTelegram(e));
+        const se = await carregarSyncEngine();
+        mostrarErroLoginTelegram(se.erroTelegram(e));
     }
 }
 
 async function finalizarLoginTelegram() {
     const { sessao } = await loginTelegramEmAndamento.finalizar();
-    salvarSessaoTelegram(sessao);
+    const se = await carregarSyncEngine();
+    se.salvarSessaoTelegram(sessao);
     loginTelegramEmAndamento = null;
     telegramConectado = true;
     document.getElementById("telegram-login-modal").classList.add("modal-oculto");
@@ -9332,12 +8236,13 @@ async function finalizarLoginTelegram() {
 
 async function desconectarTelegramUi() {
     if (!confirm("Desconectar o Telegram deste aparelho? A sincronização para de rodar aqui (os dados já sincronizados continuam na sua conta do Telegram).")) return;
-    const credenciais = obterCredenciaisTelegram();
-    const sessao = obterSessaoTelegram();
+    const se = await carregarSyncEngine();
+    const credenciais = se.obterCredenciaisTelegram();
+    const sessao = se.obterSessaoTelegram();
     telegramConectado = false;
     atualizarUiSincronizacaoTelegram();
-    limparSessaoTelegram();
-    if (credenciais && sessao) { try { await desconectarTelegram(credenciais, sessao); } catch (e) { console.error("Falha ao encerrar a sessão no Telegram:", e); } }
+    se.limparSessaoTelegram();
+    if (credenciais && sessao) { try { await se.desconectarTelegram(credenciais, sessao); } catch (e) { console.error("Falha ao encerrar a sessão no Telegram:", e); } }
 }
 
 function sincronizarComTelegramAgora() {
