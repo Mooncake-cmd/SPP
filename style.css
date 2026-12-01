@@ -136,6 +136,14 @@ body {
 .btn-tema { background: none; border: none; font-size: 1.5em; cursor: pointer; position: absolute; right: 0; padding: 5px; border-radius: 50%; transition: background 0.2s; }
 .btn-tema:hover { background: rgba(128,128,128,0.2); }
 
+/* Indicador ☁ de sincronização (Telegram) -- espelha o btn-tema do outro lado do cabeçalho. Verde
+   (sincronizado) por padrão; .indicador-nuvem-erro troca pra laranja/vermelho (erro ou conflito de
+   HP/streak pendente -- ver atualizarIndicadorNuvemTelegram, script.js). */
+.indicador-nuvem { background: none; border: none; font-size: 1.3em; cursor: pointer; position: absolute; left: 0; padding: 5px; border-radius: 50%; transition: background 0.2s; color: #4caf50; }
+.indicador-nuvem:hover { background: rgba(128,128,128,0.2); }
+.indicador-nuvem.indicador-nuvem-erro { color: var(--danger-color); animation: pulsar-nuvem-erro 2s ease-in-out infinite; }
+@keyframes pulsar-nuvem-erro { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
+
 h1, h2, h3 { text-align: center; color: var(--text-color); }
 
 .card { background: var(--card-bg); padding: 20px; border-radius: 12px; box-shadow: 0 4px 15px var(--shadow-color); margin-bottom: 25px; transition: background 0.3s; }

@@ -8678,9 +8678,11 @@ async function executarSyncTelegram() {
         // funcionou perfeitamente aparecer como "falhou" no log/na UI.
         telegramConectado = true;
         telegramUltimaSincronizacaoEm = agora;
+        telegramUltimoErro = null;
         salvar();
     } catch (e) {
         console.error("Sincronização com o Telegram falhou:", e);
+        telegramUltimoErro = { mensagem: erroTelegram(e), em: Date.now() };
     } finally {
         sincronizandoTelegram = false;
         atualizarUiSincronizacaoTelegram();
@@ -9123,6 +9125,7 @@ function definirConflitoVitalPendenteTelegram(local, remoto) {
     conflitoVitalPendenteTelegram = { local, remoto };
 }
 function atualizarUiConflitoVitalTelegram() {
+    atualizarIndicadorNuvemTelegram(); // conflito pendente também muda o ☁ do cabeçalho -- mantém os dois em sincronia
     const modal = document.getElementById("telegram-conflito-vital-modal");
     if (!modal) return; // UI ainda não existe nessa página/versão
     if (!conflitoVitalPendenteTelegram) { modal.classList.add("modal-oculto"); return; }
@@ -9161,6 +9164,7 @@ function mergerPosicoesLeitura(mapaA, mapaB) { return mergerPorChaveMaisRecente(
 
 let telegramConectado = false;
 let telegramUltimaSincronizacaoEm = null;
+let telegramUltimoErro = null; // { mensagem, em } da ÚLTIMA sincronização que falhou -- null assim que uma sincronização seguinte funcionar (ver executarSyncTelegram e atualizarIndicadorNuvemTelegram)
 let loginTelegramEmAndamento = null; // objeto devolvido por criarLoginTelegram(), vivo durante o modal
 
 function atualizarUiSincronizacaoTelegram() {
@@ -9181,6 +9185,45 @@ function atualizarUiSincronizacaoTelegram() {
         btnDesconectar.classList.add("oculto");
         btnSyncAgora.classList.add("oculto");
     }
+    atualizarIndicadorNuvemTelegram();
+}
+
+// Indicador ☁ visível no cabeçalho, em QUALQUER aba (igual ao Alexandria -- ver CloudStatus.kt/
+// web/src/cloud/status.ts no documento de referência): ☁✓ sincronizado, ☁↑ sincronizando,
+// ☁! precisa de atenção (erro OU conflito de HP/streak pendente). Escondido quando não conectado --
+// nada pra mostrar. Chamado daqui e de atualizarUiConflitoVitalTelegram -- juntas, essas duas funções
+// já cobrem todo ponto em que o estado de sincronização muda.
+function atualizarIndicadorNuvemTelegram() {
+    const el = document.getElementById("indicador-nuvem-telegram");
+    if (!el) return; // UI ainda não existe nessa página/versão
+    if (!telegramConectado) { el.classList.add("oculto"); return; }
+    el.classList.remove("oculto");
+    if (conflitoVitalPendenteTelegram) {
+        el.textContent = "☁!";
+        el.title = "HP/streak diferentes entre aparelhos -- toque pra escolher qual versão vale";
+        el.classList.add("indicador-nuvem-erro");
+    } else if (sincronizandoTelegram) {
+        el.textContent = "☁↑";
+        el.title = "Sincronizando com o Telegram...";
+        el.classList.remove("indicador-nuvem-erro");
+    } else if (telegramUltimoErro) {
+        el.textContent = "☁!";
+        el.title = `Falha na última sincronização (${new Date(telegramUltimoErro.em).toLocaleTimeString("pt-BR")}): ${telegramUltimoErro.mensagem}`;
+        el.classList.add("indicador-nuvem-erro");
+    } else {
+        el.textContent = "☁✓";
+        el.title = telegramUltimaSincronizacaoEm ? `Sincronizado — última vez: ${new Date(telegramUltimaSincronizacaoEm).toLocaleTimeString("pt-BR")}` : "Conectado — ainda não sincronizou";
+        el.classList.remove("indicador-nuvem-erro");
+    }
+}
+
+// Clique no indicador: se tem um conflito de HP pendente, abre o modal de escolha direto (mais útil
+// que só avisar); senão, só mostra a mesma informação do "title" (tooltip pode não aparecer bem no
+// celular, sem hover) via alert -- mesmo padrão simples já usado no resto do site.
+function clicarIndicadorNuvemTelegram() {
+    if (conflitoVitalPendenteTelegram) { atualizarUiConflitoVitalTelegram(); return; }
+    const el = document.getElementById("indicador-nuvem-telegram");
+    if (el && el.title) alert(el.title);
 }
 
 // Mostra só a etapa pedida (esconde as outras 4) -- nunca mais de uma visível ao mesmo tempo.

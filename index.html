@@ -63,6 +63,10 @@
     <main class="container">
 
         <div class="header-top">
+            <!-- Indicador ☁ de sincronização (Telegram), visível em QUALQUER aba -- ver
+                 atualizarIndicadorNuvemTelegram/clicarIndicadorNuvemTelegram em script.js. Começa
+                 oculto: só aparece depois de conectar (nada pra mostrar antes disso). -->
+            <button onclick="clicarIndicadorNuvemTelegram()" id="indicador-nuvem-telegram" class="indicador-nuvem oculto" title=""></button>
             <h1>Sistema de Progresso Pessoal</h1>
             <button onclick="alternarTema()" id="btn-tema" class="btn-tema" title="Alternar Tema">🌙</button>
         </div>
