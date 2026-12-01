@@ -190,9 +190,10 @@ button:hover { filter: brightness(0.9); }
 .pacto-tartaro[open] summary::before { content: "▾ "; }
 
 /* Card de chefão selado: um "mundo visual" próprio, escuro e fixo (não segue o tema claro/escuro da
-   página de propósito — é uma cela, não um painel comum), com uma corrente de verdade em SVG cruzando
-   o card (gerarElosCorrente/svgCorrenteChefaoSelado, script.js), placas entalhadas pro nome/status, e
-   o timer de retorno como elemento em destaque, com brilho. */
+   página de propósito — é uma cela, não um painel comum), com a arte do demônio acorrentado
+   (chefao-selado.png, silhueta transparente com os olhos brilhando -- ver cardChefaoSeladoHtml,
+   script.js) cobrindo o card, placas entalhadas pro nome/status, e o timer de retorno como elemento
+   em destaque, com brilho. */
 .card-chefao-selado {
     position: relative;
     overflow: hidden;
@@ -202,7 +203,7 @@ button:hover { filter: brightness(0.9); }
     background: radial-gradient(ellipse at 50% 35%, #1b2b27 0%, #0d1412 55%, #060807 100%);
     box-shadow: inset 0 0 28px rgba(0,0,0,0.75), 0 4px 16px rgba(0,0,0,0.45);
 }
-.svg-corrente-chefao { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; pointer-events: none; }
+.imagem-chefao-selado { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 1; }
 .chefao-selado-conteudo { position: relative; z-index: 2; padding: 16px 18px; }
 
 .placa-nome-chefao {
