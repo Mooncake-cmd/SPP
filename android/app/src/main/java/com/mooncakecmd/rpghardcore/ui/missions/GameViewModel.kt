@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.mooncakecmd.rpghardcore.data.Chefao
+import com.mooncakecmd.rpghardcore.data.Conquista
 import com.mooncakecmd.rpghardcore.data.GameRepository
 import com.mooncakecmd.rpghardcore.data.Missao
 import com.mooncakecmd.rpghardcore.syncbridge.SyncBridgeHolder
@@ -16,9 +17,9 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 /**
- * Único ViewModel compartilhado por missões/chefões/login/conflito nesta fase (sem grafo de
- * navegação com múltiplas telas complexas ainda -- ver plano, Fase 3). Fachada fina sobre
- * GameRepository + SyncBridge, nada de lógica de merge/negócio aqui.
+ * Único ViewModel compartilhado por missões/chefões/status/conquistas/login/conflito nesta fase
+ * (sem grafo de navegação com múltiplas telas complexas ainda). Fachada fina sobre GameRepository
+ * + SyncBridge, nada de lógica de merge/negócio aqui.
  */
 class GameViewModel(application: Application) : AndroidViewModel(application) {
     private val bridge = SyncBridgeHolder.get(application)
@@ -28,9 +29,22 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         repo.missoesFlow().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val chefoes: StateFlow<List<Chefao>> =
         repo.chefoesFlow().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val conquistas: StateFlow<List<Conquista>> =
+        repo.conquistasFlow().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val vital = repo.vital
+    val gameOver = repo.gameOver
     val vitalConflict = repo.vitalConflict
     val syncEmAndamento = repo.syncEmAndamento
     val ultimoErroSync = repo.ultimoErroSync
+
+    init {
+        // Equivalente a rodarResetDiarioEGameOverUmaVez() chamado no carregamento do app (ver
+        // inicializarAppComSrsItems no site) -- a chamada de retomada em 1º plano fica em
+        // RpgNavHost (DisposableEffect(ON_RESUME)).
+        viewModelScope.launch { repo.rodarResetDiarioEGameOverUmaVez() }
+    }
+
+    fun calcularDanoPrevistoHoje(): Int = repo.calcularDanoPrevistoHoje(missoes.value)
 
     fun adicionarMissao(descricao: String, pontos: Int, atributos: List<String>, categoria: String, chefaoId: Long?) {
         viewModelScope.launch { repo.adicionarMissao(descricao, pontos, atributos, categoria, chefaoId) }
@@ -48,8 +62,17 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repo.sincronizar() }
     }
 
-    fun descartarConflitoVital(escolha: String) {
-        viewModelScope.launch { repo.descartarConflitoVital(escolha) }
+    /** Roda a verificação de resetDiario/game over de novo -- chamado ao retomar o app em 1º plano. */
+    fun rodarResetDiarioEGameOverUmaVez() {
+        viewModelScope.launch { repo.rodarResetDiarioEGameOverUmaVez() }
+    }
+
+    fun resolverConflitoVital(escolha: String) {
+        viewModelScope.launch { repo.resolverConflitoVital(escolha) }
+    }
+
+    fun confirmarGameOver() {
+        viewModelScope.launch { repo.confirmarGameOver() }
     }
 
     suspend fun estadoLogin(): EstadoLoginTelegram = bridge.estadoLogin()

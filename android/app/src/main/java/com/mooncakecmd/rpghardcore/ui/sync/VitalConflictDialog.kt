@@ -15,8 +15,9 @@ import kotlinx.serialization.json.jsonPrimitive
  * Espelha o modal do site (index.html:761-790): HP/streak divergiram entre aparelhos e a
  * sincronização NUNCA decide por conta própria. SEM botão de fechar/cancelar de propósito --
  * `DialogProperties(dismissOnBackPress=false, dismissOnClickOutside=false)` -- a única saída é
- * escolher um lado. O Android não tem tela de HP/streak própria nesta fase (ver plano, Fase 3), e
- * "escolher" aqui só limpa o conflito (nunca aplica localmente) -- ver GameRepository.descartarConflitoVital.
+ * escolher um lado. A partir da Fase 4, escolher aplica de verdade o vencedor em HP/streak/
+ * histórico locais (ver GameRepository.resolverConflitoVital) -- porta
+ * `aplicarEscolhaConflitoVitalTelegram` do site.
  */
 @Composable
 fun VitalConflictDialog(conflito: VitalConflict, onEscolher: (escolha: String) -> Unit) {
@@ -26,14 +27,14 @@ fun VitalConflictDialog(conflito: VitalConflict, onEscolher: (escolha: String) -
         title = { Text("⚠️ HP/streak diferentes entre aparelhos") },
         text = {
             Column {
-                Text("O site e a nuvem têm valores diferentes de HP/streak. Este aparelho não tem tela própria de HP ainda, então só pode manter a nuvem como está ou descartar o que este aparelho acabou de ver.")
+                Text("Este aparelho e a nuvem (sincronizada de outro aparelho) têm valores diferentes de HP/streak. Escolha qual versão vale -- a outra será sobrescrita.")
                 Text("")
-                Text("Site/outro aparelho: ${resumoVital(conflito.local)}")
+                Text("Este aparelho: ${resumoVital(conflito.local)}")
                 Text("Nuvem: ${resumoVital(conflito.remoto)}")
             }
         },
-        confirmButton = { TextButton(onClick = { onEscolher("remoto") }) { Text("Manter a nuvem") } },
-        dismissButton = { TextButton(onClick = { onEscolher("local") }) { Text("Manter o outro lado") } }
+        confirmButton = { TextButton(onClick = { onEscolher("local") }) { Text("Usar este aparelho") } },
+        dismissButton = { TextButton(onClick = { onEscolher("remoto") }) { Text("Usar a nuvem") } }
     )
 }
 

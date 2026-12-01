@@ -27,8 +27,18 @@ data class Missao(
     val atributos: List<String> = emptyList(),
     val categoria: String,
     val recorrenciaTipo: String = "diaria",
+    /** Só relevante quando `recorrenciaTipo == "semanal"` -- dia da semana em que a missão fica
+     * ativa (0=domingo..6=sábado, mesma convenção de `Date.getDay()` no site). Sem isso,
+     * `resetDiario` não tem como decidir se uma missão semanal estava ativa num dia específico do
+     * laço de recuperação (ver plano, Fase 4). */
+    val diaSemana: Int? = null,
     val chefaoId: Long? = null,
     val feitoEm: Map<String, FeitoEmEntryLocal> = emptyMap(),
     val feitoHoje: Boolean = false,
-    val diasSeguidosIncompleta: Int = 0
+    val diasSeguidosIncompleta: Int = 0,
+    /** Locais/transitórios, nunca sincronizados (mesma regra de feitoHoje/diasSeguidosIncompleta)
+     * -- usados só pra desmarcar uma missão reverter EXATAMENTE o que a última marcação concedeu,
+     * mesmo princípio de ultimoValorConcedido/diasAntesDoUltimoCompleto em alternarItem (script.js). */
+    val ultimoValorConcedido: Int? = null,
+    val diasAntesDoUltimoCompleto: Int? = null
 )

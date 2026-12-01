@@ -90,14 +90,32 @@ data class ConquistaSync(
 @Serializable
 data class StatsOwnPayload(val pontosAcumulados: Long, val maestriaAcumulada: Map<String, Long> = emptyMap())
 
-/** Categorias que o Android envia nesta fase -- SEMPRE um subconjunto esparso; qualquer categoria
- * não incluída aqui (vital, biblioteca, finanças, objetivos, etc.) passa por `remoto` intocada no
- * lado de sync-engine.js (ver plano §1 "categoriasLocais esparso"). */
+/** Uma entrada do histórico de 30 dias -- mesmos campos/ordem de VitalPrefs.HistoricoDiarioEntry
+ * (:app), repetido aqui porque :sync-bridge não depende de :app. */
+@Serializable
+data class HistoricoDiarioEntrySync(val data: String, val hp: Int, val xp: Long)
+
+/** Snapshot de vital -- campos NESTA ORDEM, igual a vitalAtual() no site (script.js), porque
+ * sync-engine.js compara snapshots via JSON.stringify (vitalIguais/vitalEhPristino). */
+@Serializable
+data class VitalPayload(
+    val hp: Int,
+    val maxHp: Int,
+    val streakAtual: Int,
+    val streakRecorde: Int,
+    val historicoDiario: List<HistoricoDiarioEntrySync> = emptyList(),
+    val ultimaData: String? = null
+)
+
+/** Categorias que o Android envia -- a partir da Fase 4, SEMPRE inclui `vital` (Android passa a
+ * possuir essa categoria de verdade); biblioteca/finanças/objetivos/etc. continuam fora, passando
+ * por `remoto` intocadas no lado de sync-engine.js (ver plano §1 "categoriasLocais esparso"). */
 @Serializable
 data class CategoriasLocaisPayload(
     val itens: List<ItemSyncPayload>,
     val statsOwn: StatsOwnPayload,
-    val chefoes: List<ChefaoSyncPayload>
+    val chefoes: List<ChefaoSyncPayload>,
+    val vital: VitalPayload
 )
 
 @Serializable
@@ -114,7 +132,12 @@ data class SyncProgressoResult(
     val novasConquistas: List<ConquistaSync>,
     val pontosFinal: Long,
     val maestriaFinal: Map<String, Long>,
-    val vitalConflict: VitalConflict? = null
+    val vitalConflict: VitalConflict? = null,
+    /** `vitalFinal` só é seguro aplicar localmente quando `vitalSeguroParaAplicar` for true --
+     * nunca durante um conflito pendente/recém-detectado (mesma regra de
+     * executarSyncTelegram/vitalSeguroParaAplicar no site). */
+    val vitalFinal: JsonElement? = null,
+    val vitalSeguroParaAplicar: Boolean = false
 )
 
 @Serializable

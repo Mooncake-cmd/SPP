@@ -1,0 +1,64 @@
+package com.mooncakecmd.rpghardcore.ui.status
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Card
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.mooncakecmd.rpghardcore.data.HistoricoDiarioEntry
+import com.mooncakecmd.rpghardcore.data.VitalSnapshot
+
+/**
+ * Status do Jogador -- embutido no topo do MissionsScreen (não é um destino de navegação novo,
+ * mesmo critério já usado pros Chefões na Fase 3: o site junta tudo numa `aba-rpg` só). Barra de
+ * HP, streak+recorde, dano previsto agregado (`calcularDanoPrevistoHoje`), e os últimos 30 dias
+ * como uma lista horizontal simples de cartões -- sem gráfico/Vico nesta fase (ver plano, Fase 4).
+ */
+@Composable
+fun StatusSection(vital: VitalSnapshot, danoPrevistoHoje: Int, modifier: Modifier = Modifier) {
+    Column(modifier = modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Status do Jogador", style = MaterialTheme.typography.titleMedium)
+
+        Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+            Text("❤️ HP")
+            Text("${vital.hp} / ${vital.maxHp}")
+        }
+        LinearProgressIndicator(
+            progress = { if (vital.maxHp > 0) vital.hp.toFloat() / vital.maxHp else 0f },
+            modifier = Modifier.fillMaxWidth()
+        )
+        if (danoPrevistoHoje > 0) {
+            Text("⚠️ -$danoPrevistoHoje HP previsto hoje", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+
+        Text("🔥 Sequência: ${vital.streakAtual}  ·  Recorde: ${vital.streakRecorde}", style = MaterialTheme.typography.bodyMedium)
+
+        if (vital.historicoDiario.isNotEmpty()) {
+            Text("Histórico (últimos ${vital.historicoDiario.size} dias)", style = MaterialTheme.typography.labelLarge)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(vital.historicoDiario.asReversed()) { entrada -> CartaoHistoricoDiario(entrada) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CartaoHistoricoDiario(entrada: HistoricoDiarioEntry) {
+    Card(modifier = Modifier.width(96.dp)) {
+        Column(modifier = Modifier.padding(8.dp)) {
+            Text(entrada.data, style = MaterialTheme.typography.labelSmall)
+            Text("HP ${entrada.hp}", style = MaterialTheme.typography.bodySmall)
+            Text("XP ${entrada.xp}", style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}

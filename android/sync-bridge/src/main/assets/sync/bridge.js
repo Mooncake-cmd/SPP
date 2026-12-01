@@ -102,11 +102,12 @@ window.__spp = {
 
     // Uma passada de sincronização real. `payloadJson` = { categoriasLocais, diasRespawnMs } --
     // `categoriasLocais` já no formato esparso que sync-engine.js:sincronizarProgresso espera (ver
-    // plano §1); o Android, na Fase 3, só preenche itens/statsOwn/chefoes (nunca vital/biblioteca/
-    // finanças/etc. -- essas categorias continuam passando por `remoto` intocadas). NÃO registra
-    // callback de push em tempo real aqui de propósito (ver nota na Fase 3 do plano): sem um jeito
-    // ainda limpo de bridge.js pedir o estado local FRESCO de volta pro Kotlin de forma síncrona,
-    // sincronizar fica sob demanda (ao abrir o app / editar algo / botão manual), nunca autônomo.
+    // plano §1); a partir da Fase 4 o Android também preenche `vital` de verdade (antes só
+    // itens/statsOwn/chefoes -- vital era repassado intocado). biblioteca/finanças/objetivos/etc.
+    // continuam fora, passando por `remoto` intocadas. NÃO registra callback de push em tempo real
+    // aqui de propósito (ver nota na Fase 3 do plano): sem um jeito ainda limpo de bridge.js pedir
+    // o estado local FRESCO de volta pro Kotlin de forma síncrona, sincronizar fica sob demanda
+    // (ao abrir o app / editar algo / botão manual), nunca autônomo.
     sincronizarProgresso(requestId, payloadJson) {
         responder(requestId, async () => {
             const credenciais = se.obterCredenciaisTelegram();
@@ -128,7 +129,9 @@ window.__spp = {
                 novasConquistas: resultado.novasConquistas,
                 pontosFinal: resultado.pontosFinal,
                 maestriaFinal: resultado.maestriaFinal,
-                vitalConflict: resultado.vitalConflict || null
+                vitalConflict: resultado.vitalConflict || null,
+                vitalFinal: resultado.vitalFinal || null,
+                vitalSeguroParaAplicar: !!resultado.vitalSeguroParaAplicar
             };
         });
     },

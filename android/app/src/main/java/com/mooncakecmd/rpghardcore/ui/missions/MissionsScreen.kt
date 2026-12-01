@@ -43,22 +43,27 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.mooncakecmd.rpghardcore.data.Chefao
 import com.mooncakecmd.rpghardcore.data.Missao
+import com.mooncakecmd.rpghardcore.data.VitalSnapshot
+import com.mooncakecmd.rpghardcore.ui.status.StatusSection
 
 /**
- * Lista de missões + seção de chefões embutida na MESMA tela (espelha `aba-rpg` no site, que já
- * junta Status+Missões+Chefões — ver plano, Fase 3: "sem tela dedicada de chefões ainda").
+ * Status + lista de missões + seção de chefões, todos na MESMA tela (espelha `aba-rpg` no site,
+ * que também junta Status+Missões+Chefões, sem abas separadas -- ver plano, Fases 3 e 4).
  */
 @Composable
 fun MissionsScreen(
     missoes: List<Missao>,
     chefoes: List<Chefao>,
+    vital: VitalSnapshot,
+    danoPrevistoHoje: Int,
     syncEmAndamento: Boolean,
     ultimoErroSync: String?,
     onAlternarMissao: (Missao) -> Unit,
     onAdicionarMissao: (descricao: String, pontos: Int, atributos: List<String>, categoria: String, chefaoId: Long?) -> Unit,
     onAdicionarChefao: (nome: String, maxHp: Int) -> Unit,
     onSincronizar: () -> Unit,
-    onAbrirLogin: () -> Unit
+    onAbrirLogin: () -> Unit,
+    onAbrirConquistas: () -> Unit
 ) {
     var mostrarDialogoMissao by rememberSaveable { mutableStateOf(false) }
     var mostrarDialogoChefao by rememberSaveable { mutableStateOf(false) }
@@ -73,6 +78,7 @@ fun MissionsScreen(
                     } else {
                         IconButton(onClick = onSincronizar) { Text("☁") }
                     }
+                    TextButton(onClick = onAbrirConquistas) { Text("🏆") }
                     TextButton(onClick = onAbrirLogin) { Text("Telegram") }
                 }
             )
@@ -90,6 +96,8 @@ fun MissionsScreen(
                 )
             }
             LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                item { StatusSection(vital = vital, danoPrevistoHoje = danoPrevistoHoje) }
+                item { HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp)) }
                 item { SecaoTitulo("Missões de hoje") }
                 items(missoes, key = { it.id }) { missao ->
                     LinhaMissao(missao, chefoes.find { it.id == missao.chefaoId }, onAlternarMissao)

@@ -33,11 +33,17 @@ interface ChefaoDao {
     @Query("SELECT * FROM chefoes")
     suspend fun listarTodos(): List<Chefao>
 
+    @Query("SELECT * FROM chefoes WHERE id = :id")
+    suspend fun buscarPorId(id: Long): Chefao?
+
     @Upsert
     suspend fun upsert(chefao: Chefao)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun inserirTodos(chefoes: List<Chefao>)
+
+    @Query("DELETE FROM chefoes")
+    suspend fun limparTodos()
 }
 
 @Dao
@@ -45,6 +51,15 @@ interface ConquistaDao {
     @Query("SELECT * FROM conquistas")
     suspend fun listarTodas(): List<Conquista>
 
+    // ORDER BY id DESC funciona cronologicamente porque todo id hoje é "agora_chefao_chave" ou
+    // um Date.now() puro -- em ambos os casos começa com um prefixo de 13 dígitos (epoch ms),
+    // então ordem lexicográfica == ordem cronológica até o ano 2286 (mesmo truque do sync-engine.js).
+    @Query("SELECT * FROM conquistas ORDER BY id DESC")
+    fun observarTodas(): Flow<List<Conquista>>
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun inserirTodas(conquistas: List<Conquista>)
+
+    @Query("DELETE FROM conquistas")
+    suspend fun limparTodas()
 }

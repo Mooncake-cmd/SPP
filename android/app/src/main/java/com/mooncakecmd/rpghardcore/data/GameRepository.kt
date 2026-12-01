@@ -5,25 +5,75 @@ import com.mooncakecmd.rpghardcore.syncbridge.SyncBridge
 import com.mooncakecmd.rpghardcore.syncbridge.model.CategoriasLocaisPayload
 import com.mooncakecmd.rpghardcore.syncbridge.model.ChefaoSyncPayload
 import com.mooncakecmd.rpghardcore.syncbridge.model.FeitoEmEntry
+import com.mooncakecmd.rpghardcore.syncbridge.model.HistoricoDiarioEntrySync
 import com.mooncakecmd.rpghardcore.syncbridge.model.ItemSyncPayload
 import com.mooncakecmd.rpghardcore.syncbridge.model.RecorrenciaPayload
 import com.mooncakecmd.rpghardcore.syncbridge.model.StatsOwnPayload
 import com.mooncakecmd.rpghardcore.syncbridge.model.SyncProgressoRequest
 import com.mooncakecmd.rpghardcore.syncbridge.model.VitalConflict
+import com.mooncakecmd.rpghardcore.syncbridge.model.VitalPayload
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.decodeFromJsonElement
 import java.time.LocalDate
+import kotlin.math.ceil
+import kotlin.math.pow
 
 private const val DIAS_RESPAWN_CHEFAO_MS = 5L * 24 * 60 * 60 * 1000 // mesmo valor de DIAS_RESPAWN_CHEFAO em script.js
+private const val MAX_DIAS_RESET_DIARIO = 3650 // mesmo limite de segurança de resetDiario no site
 
 private fun hojeIso(): String = LocalDate.now().toString() // "AAAA-MM-DD", mesmo formato do site
 
+/** Math.round(pontos * 1.2^diasSeguidosIncompleta) -- calcularPontosEscalonados no site. */
+private fun calcularPontosEscalonados(missao: Missao): Int =
+    Math.round(missao.pontos * 1.2.pow(missao.diasSeguidosIncompleta)).toInt()
+
+/** `!recorrencia || tipo==='diaria' || (tipo==='semanal' && diaSemana===dia)` no site -- aqui
+ * `recorrenciaTipo` sempre tem um valor (default "diaria"), então só o caso "semanal" precisa de
+ * checagem extra. `diaSemanaJs`: 0=domingo..6=sábado, mesma convenção de `Date.getDay()`. */
+private fun ativoNoDia(missao: Missao, diaSemanaJs: Int): Boolean =
+    if (missao.recorrenciaTipo == "semanal") missao.diaSemana == diaSemanaJs else true
+
+/** `cursor.getDay()` do site (0=domingo) a partir de um `java.time.DayOfWeek` (1=segunda..7=domingo). */
+private fun LocalDate.diaSemanaJs(): Int = dayOfWeek.value % 7
+
+/** `missaoConcluidaNoDia` no site: só o 1º dia do laço de recuperação pode usar o estado "vivo" de
+ * `feitoHoje`; todo dia (inclusive o 1º) também aceita um registro em `feitoEm` pra aquela data. */
+private fun missaoConcluidaNoDia(missao: Missao, dataIsoDoDia: String, ehPrimeiroDiaDoLaco: Boolean): Boolean {
+    if (ehPrimeiroDiaDoLaco && missao.feitoHoje) return true
+    return missao.feitoEm[dataIsoDoDia]?.valor == true
+}
+
+/** Snapshot reativo de HP/streak/histórico pra UI (ver VitalPrefs -- SharedPreferences não é
+ * observável por si só, então o repositório republica um StateFlow a cada mutação). */
+data class VitalSnapshot(
+    val hp: Int,
+    val maxHp: Int,
+    val streakAtual: Int,
+    val streakRecorde: Int,
+    val historicoDiario: List<HistoricoDiarioEntry>
+)
+
 /**
- * Orquestra o estado local (Room + StatsPrefs) e a sincronização real via SyncBridge. Esta classe
- * é o equivalente nativo das `aplicar*Sincronizados` + do pedaço de `alternarItem`/
- * `aplicarDanoChefao` do site que concede XP e aplica dano de chefão ao concluir uma missão (ver
- * plano, Fase 3) -- só que escrevendo em Room/SharedPreferences em vez de em `dados`/DOM.
+ * Orquestra o estado local (Room + StatsPrefs + VitalPrefs) e a sincronização real via
+ * SyncBridge. Equivalente nativo de `aplicar*Sincronizados`, do pedaço de `alternarItem`/
+ * `aplicarDanoChefao` que concede XP/cura e aplica dano de chefão ao concluir uma missão, de
+ * `resetDiario`/`verificarGameOver`/`confirmarGameOver`, e de
+ * `aplicarEscolhaConflitoVitalTelegram` (ver plano, Fases 3 e 4) -- só que escrevendo em
+ * Room/SharedPreferences em vez de em `dados`/DOM.
+ *
+ * Um `Mutex` protege toda mutação de estado local (Room + StatsPrefs + VitalPrefs): o site não
+ * precisa disso (JS é single-threaded), mas corrotinas Kotlin podem genuinamente disputar essas
+ * leituras-e-escritas (ex: o usuário marca uma missão enquanto uma sincronização está em voo) --
+ * é a única sincronização sem equivalente direto no site, adicionada por necessidade de
+ * correção. NUNCA chamar uma função que já faz `mutex.withLock` de dentro de outro bloco
+ * `mutex.withLock` (o Mutex do Kotlin não é reentrante) -- por isso `resolverConflitoVital`
+ * chama `rodarResetDiarioEGameOverUmaVez()`/`sincronizar()` DEPOIS de soltar o lock, nunca de dentro.
  */
 class GameRepository(context: Context, private val syncBridge: SyncBridge) {
     private val db = RpgDatabase.get(context)
@@ -31,6 +81,17 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
     private val chefaoDao = db.chefaoDao()
     private val conquistaDao = db.conquistaDao()
     private val stats = StatsPrefs(context)
+    private val vitalPrefs = VitalPrefs(context)
+    private val json = Json { ignoreUnknownKeys = true }
+    private val mutex = Mutex()
+
+    private var resetDiarioEGameOverJaRodaram = false
+
+    private val _vital = MutableStateFlow(vitalPrefs.paraSnapshot())
+    val vital: StateFlow<VitalSnapshot> = _vital
+
+    private val _gameOver = MutableStateFlow(vitalPrefs.hp <= 0)
+    val gameOver: StateFlow<Boolean> = _gameOver
 
     private val _vitalConflict = MutableStateFlow<VitalConflict?>(null)
     val vitalConflict: StateFlow<VitalConflict?> = _vitalConflict
@@ -43,6 +104,14 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
 
     fun missoesFlow(): Flow<List<Missao>> = missaoDao.observarTodas()
     fun chefoesFlow(): Flow<List<Chefao>> = chefaoDao.observarTodos()
+    fun conquistasFlow(): Flow<List<Conquista>> = conquistaDao.observarTodas()
+
+    /** `calcularDanoPrevistoHoje` no site -- soma agregada, não por missão; chamado pela UI com a
+     * lista já coletada do `missoesFlow()`, sem round-trip extra ao banco. */
+    fun calcularDanoPrevistoHoje(missoes: List<Missao>): Int {
+        val diaSemanaHoje = LocalDate.now().diaSemanaJs()
+        return missoes.filter { ativoNoDia(it, diaSemanaHoje) && !it.feitoHoje }.sumOf { calcularPontosEscalonados(it) }
+    }
 
     suspend fun adicionarMissao(descricao: String, pontos: Int, atributos: List<String>, categoria: String, chefaoId: Long?) {
         missaoDao.upsert(
@@ -62,41 +131,146 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
     }
 
     /**
-     * Concluir/desmarcar uma missão hoje -- concede (ou reverte) XP/maestria e, se vinculada a um
-     * chefão, aplica (ou reverte) dano, espelhando alternarItem/aplicarDanoChefao/
-     * reverterDanoChefao do site. `feitoEm` sempre grava um `atualizadoEm` de verdade (nunca um
-     * reset automático), igual à regra do site -- é o que permite o merge por data confiar nele.
+     * Concluir/desmarcar uma missão hoje -- porta `alternarItem` do site: concede (ou reverte) XP
+     * ESCALONADO (`calcularPontosEscalonados`, usa `diasSeguidosIncompleta` ATUAL), cura (ou
+     * desfaz a cura) `max(1, ceil(pontosConcedidos/2))` de HP, e aplica/reverte dano ao chefão
+     * vinculado. Se desmarcar zerar o HP no caminho, pula a reversão de maestria/
+     * diasSeguidosIncompleta -- mesma ordem de execução do site.
      */
-    suspend fun alternarMissao(missao: Missao) {
+    suspend fun alternarMissao(missao: Missao) = mutex.withLock {
         val concluindoAgora = !missao.feitoHoje
         val agora = System.currentTimeMillis()
         val feitoEmAtualizado = missao.feitoEm + (hojeIso() to FeitoEmEntryLocal(valor = concluindoAgora, atualizadoEm = agora))
-        missaoDao.upsert(missao.copy(feitoHoje = concluindoAgora, feitoEm = feitoEmAtualizado))
 
-        val delta = if (concluindoAgora) missao.pontos else -missao.pontos
-        stats.pontosAcumulados = (stats.pontosAcumulados + delta).coerceAtLeast(0)
-        if (missao.atributos.isNotEmpty()) {
-            stats.maestriaAcumulada = stats.maestriaAcumulada.toMutableMap().apply {
-                for (atributo in missao.atributos) {
-                    this[atributo] = ((this[atributo] ?: 0L) + delta).coerceAtLeast(0)
-                }
+        if (concluindoAgora) {
+            val diasAntes = missao.diasSeguidosIncompleta
+            val pontosConcedidos = calcularPontosEscalonados(missao)
+            val cura = maxOf(1, ceil(pontosConcedidos / 2.0).toInt())
+            stats.pontosAcumulados = (stats.pontosAcumulados + pontosConcedidos).coerceAtLeast(0)
+            aplicarDeltaMaestria(missao.atributos, pontosConcedidos)
+            vitalPrefs.hp = (vitalPrefs.hp + cura).coerceAtMost(vitalPrefs.maxHp)
+            missao.chefaoId?.let { aplicarDanoChefao(it, pontosConcedidos) }
+            missaoDao.upsert(
+                missao.copy(
+                    feitoHoje = true, feitoEm = feitoEmAtualizado, diasSeguidosIncompleta = 0,
+                    ultimoValorConcedido = pontosConcedidos, diasAntesDoUltimoCompleto = diasAntes
+                )
+            )
+            atualizarVitalSnapshot()
+        } else {
+            val pontosDevolver = missao.ultimoValorConcedido ?: missao.pontos
+            val cura = maxOf(1, ceil(pontosDevolver / 2.0).toInt())
+            stats.pontosAcumulados = (stats.pontosAcumulados - pontosDevolver).coerceAtLeast(0)
+            missao.chefaoId?.let { curarChefao(it, pontosDevolver) }
+            val novoHp = vitalPrefs.hp - cura
+            if (novoHp <= 0) {
+                vitalPrefs.hp = 0
+                missaoDao.upsert(missao.copy(feitoHoje = false, feitoEm = feitoEmAtualizado))
+                atualizarVitalSnapshot()
+                _gameOver.value = true
+                return@withLock
             }
+            vitalPrefs.hp = novoHp
+            aplicarDeltaMaestria(missao.atributos, -pontosDevolver)
+            missaoDao.upsert(
+                missao.copy(
+                    feitoHoje = false, feitoEm = feitoEmAtualizado,
+                    diasSeguidosIncompleta = missao.diasAntesDoUltimoCompleto ?: missao.diasSeguidosIncompleta
+                )
+            )
+            atualizarVitalSnapshot()
         }
-
-        val chefaoId = missao.chefaoId ?: return
-        val chefao = chefaoDao.listarTodos().find { it.id == chefaoId } ?: return
-        val novoHp = (chefao.hp - delta).coerceIn(0, chefao.maxHp)
-        chefaoDao.upsert(chefao.copy(hp = novoHp))
     }
 
     /**
-     * Uma passada de sincronização real: monta `categoriasLocais` esparso (só itens/statsOwn/
-     * chefoes -- ver plano §1/§5, nunca vital/biblioteca/finanças/etc.), chama SyncBridge, aplica o
-     * resultado de volta em Room/StatsPrefs. Equivalente nativo de executarSyncTelegram +
-     * aplicarItensSincronizados/aplicarChefoesSincronizados.
+     * Porta `rodarResetDiarioEGameOverUmaVez` do site: guarda em memória pra nunca dobrar, e
+     * NUNCA roda enquanto um conflito de HP/streak estiver pendente (o usuário precisa resolver
+     * isso primeiro -- mesma regra do site). Chamado no início do app e a cada retomada em
+     * primeiro plano (ver GameViewModel/NavGraph) -- sem job de meia-noite exato: o laço de
+     * recuperação de `resetDiario` já cobre qualquer quantidade de dias perdidos.
      */
-    suspend fun sincronizar() {
-        if (_syncEmAndamento.value) return
+    suspend fun rodarResetDiarioEGameOverUmaVez() {
+        if (resetDiarioEGameOverJaRodaram || _syncEmAndamento.value) return
+        val conflitoPendente = syncBridge.conflitoVitalPendente()
+        if (conflitoPendente != null) {
+            _vitalConflict.value = conflitoPendente
+            return
+        }
+        resetDiarioEGameOverJaRodaram = true
+        mutex.withLock { resetDiario() }
+    }
+
+    /** Laço dia-a-dia de `resetDiario` (script.js:287-374) -- ver plano, Fase 4, pra cada passo. */
+    private suspend fun resetDiario() {
+        val hoje = hojeIso()
+        val ultimaData = vitalPrefs.ultimaData
+        if (ultimaData.isEmpty() || runCatching { LocalDate.parse(ultimaData) }.isFailure) {
+            vitalPrefs.ultimaData = hoje // 1ª execução / valor legado inválido -- só estampa hoje, sem dano (migração defensiva)
+            atualizarVitalSnapshot()
+            return
+        }
+        if (ultimaData == hoje) return // já processado hoje
+
+        var cursor = LocalDate.parse(ultimaData)
+        val limite = LocalDate.parse(hoje)
+        var hp = vitalPrefs.hp
+        var streakAtual = vitalPrefs.streakAtual
+        var streakRecorde = vitalPrefs.streakRecorde
+        val historico = vitalPrefs.historicoDiario.toMutableList()
+        val missoes = missaoDao.listarTodas().toMutableList()
+        var diasProcessados = 0
+
+        while (cursor < limite && diasProcessados < MAX_DIAS_RESET_DIARIO) {
+            val diaSemanaProcessado = cursor.diaSemanaJs()
+            val dataIsoCursor = cursor.toString()
+            var danoDoDia = 0
+            for (i in missoes.indices) {
+                val item = missoes[i]
+                if (!ativoNoDia(item, diaSemanaProcessado)) continue
+                if (missaoConcluidaNoDia(item, dataIsoCursor, diasProcessados == 0)) {
+                    missoes[i] = item.copy(diasSeguidosIncompleta = 0)
+                    continue
+                }
+                val valor = calcularPontosEscalonados(item)
+                danoDoDia += valor
+                missoes[i] = item.copy(diasSeguidosIncompleta = item.diasSeguidosIncompleta + 1)
+                item.chefaoId?.let { regenerarChefao(it, valor) }
+            }
+
+            hp = (hp - danoDoDia).coerceAtLeast(0)
+            if (hp > 0) {
+                streakAtual += 1
+                streakRecorde = maxOf(streakRecorde, streakAtual)
+            }
+            historico.add(HistoricoDiarioEntry(data = dataIsoCursor, hp = hp, xp = stats.pontosAcumulados))
+            if (historico.size > 30) historico.removeAt(0)
+            if (diasProcessados == 0) {
+                for (i in missoes.indices) missoes[i] = missoes[i].copy(feitoHoje = false)
+            }
+            diasProcessados++
+            if (hp <= 0) break
+            cursor = cursor.plusDays(1)
+        }
+
+        missaoDao.inserirTodas(missoes)
+        vitalPrefs.hp = hp
+        vitalPrefs.streakAtual = streakAtual
+        vitalPrefs.streakRecorde = streakRecorde
+        vitalPrefs.historicoDiario = historico
+        vitalPrefs.ultimaData = hoje
+        atualizarVitalSnapshot()
+        if (hp <= 0) _gameOver.value = true
+    }
+
+    /**
+     * Uma passada de sincronização real: monta `categoriasLocais` (itens/statsOwn/chefoes/vital --
+     * a partir da Fase 4, `vital` sempre incluído de verdade), chama SyncBridge, aplica o resultado
+     * de volta em Room/StatsPrefs/VitalPrefs. Equivalente nativo de executarSyncTelegram +
+     * aplicarItensSincronizados/aplicarChefoesSincronizados; o bloco de vital espelha
+     * `vitalSeguroParaAplicar` do site -- nunca aplica durante um conflito pendente/recém-detectado.
+     */
+    suspend fun sincronizar() = mutex.withLock {
+        if (_syncEmAndamento.value) return@withLock
         _syncEmAndamento.value = true
         try {
             val missoesLocais = missaoDao.listarTodas()
@@ -105,7 +279,8 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
             val payload = CategoriasLocaisPayload(
                 itens = missoesLocais.map { it.paraSyncPayload() },
                 statsOwn = StatsOwnPayload(stats.pontosAcumulados, stats.maestriaAcumulada),
-                chefoes = chefoesLocais.map { it.paraSyncPayload() }
+                chefoes = chefoesLocais.map { it.paraSyncPayload() },
+                vital = vitalPrefs.paraSyncPayload()
             )
             val resultado = syncBridge.sincronizarProgresso(SyncProgressoRequest(payload, DIAS_RESPAWN_CHEFAO_MS))
 
@@ -114,9 +289,13 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
             stats.pontosAcumulados = resultado.pontosFinal
             stats.maestriaAcumulada = resultado.maestriaFinal
             if (resultado.novasConquistas.isNotEmpty()) {
-                conquistaDao.inserirTodas(resultado.novasConquistas.map { Conquista(it.id, it.titulo, it.tipo, it.dataConclusao) })
+                conquistaDao.inserirTodas(resultado.novasConquistas.map { Conquista(it.id, it.titulo, it.tipo, it.dataConclusao, it.passos) })
             }
             _vitalConflict.value = resultado.vitalConflict
+            val vitalFinal = resultado.vitalFinal
+            if (resultado.vitalSeguroParaAplicar && vitalFinal != null) {
+                aplicarVitalFinal(vitalFinal)
+            }
             _ultimoErroSync.value = null
         } catch (e: Exception) {
             _ultimoErroSync.value = e.message ?: "Falha desconhecida na sincronização."
@@ -125,13 +304,79 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
         }
     }
 
-    /** Ver plano §2.5/Fase 3: o Android não tem tela de HP/streak própria, então só limpa o
-     * conflito (nunca aplica nada localmente) -- escolher "remoto" é o lado seguro por padrão,
-     * já que preserva o que a nuvem já tinha. */
-    suspend fun descartarConflitoVital(escolha: String = "remoto") {
-        syncBridge.resolverConflitoVital(escolha)
-        _vitalConflict.value = null
+    /**
+     * Resolve um conflito de HP/streak pendente escolhendo um lado -- porta
+     * `aplicarEscolhaConflitoVitalTelegram` do site: grava o vencedor de verdade em `VitalPrefs`
+     * (diferente da Fase 3, que só limpava o conflito sem aplicar nada), destrava um reset diário
+     * que possa ter ficado represado, e publica a escolha pra nuvem. As duas últimas chamadas
+     * ficam FORA do `mutex.withLock` de propósito (Mutex não é reentrante).
+     */
+    suspend fun resolverConflitoVital(escolha: String) {
+        val resultado = syncBridge.resolverConflitoVital(escolha)
+        val vencedor = resultado.vencedor ?: return
+        mutex.withLock {
+            aplicarVitalFinal(vencedor)
+            _vitalConflict.value = null
+        }
+        resetDiarioEGameOverJaRodaram = false // o site também reavalia resetDiario/gameOver após a escolha
+        rodarResetDiarioEGameOverUmaVez()
+        sincronizar()
     }
+
+    /** `confirmarGameOver` no site -- zera stats/vital, limpa chefões/conquistas, PRESERVA as
+     * missões (só desvincula `chefaoId` e zera `feitoHoje`; `feitoEm`/`diasSeguidosIncompleta`
+     * continuam intactos, igual ao site). */
+    suspend fun confirmarGameOver() = mutex.withLock {
+        val preservadas = missaoDao.listarTodas().map { it.copy(feitoHoje = false, chefaoId = null) }
+        missaoDao.inserirTodas(preservadas)
+        chefaoDao.limparTodos()
+        conquistaDao.limparTodas()
+        stats.pontosAcumulados = 0
+        stats.maestriaAcumulada = emptyMap()
+        vitalPrefs.resetar()
+        atualizarVitalSnapshot()
+        _gameOver.value = false
+        resetDiarioEGameOverJaRodaram = false
+    }
+
+    private fun aplicarVitalFinal(elemento: JsonElement) {
+        val vitalFinal = json.decodeFromJsonElement<VitalPayload>(elemento)
+        vitalPrefs.hp = vitalFinal.hp
+        vitalPrefs.maxHp = vitalFinal.maxHp
+        vitalPrefs.streakAtual = vitalFinal.streakAtual
+        vitalPrefs.streakRecorde = vitalFinal.streakRecorde
+        vitalPrefs.historicoDiario = vitalFinal.historicoDiario.map { HistoricoDiarioEntry(it.data, it.hp, it.xp) }
+        vitalFinal.ultimaData?.let { vitalPrefs.ultimaData = it }
+        atualizarVitalSnapshot()
+        if (vitalPrefs.hp <= 0) _gameOver.value = true
+    }
+
+    private fun atualizarVitalSnapshot() {
+        _vital.value = vitalPrefs.paraSnapshot()
+    }
+
+    private fun aplicarDeltaMaestria(atributos: List<String>, delta: Int) {
+        if (atributos.isEmpty()) return
+        stats.maestriaAcumulada = stats.maestriaAcumulada.toMutableMap().apply {
+            for (atributo in atributos) this[atributo] = ((this[atributo] ?: 0L) + delta).coerceAtLeast(0)
+        }
+    }
+
+    private suspend fun aplicarDanoChefao(chefaoId: Long, valor: Int) {
+        val chefao = chefaoDao.buscarPorId(chefaoId) ?: return
+        chefaoDao.upsert(chefao.copy(hp = (chefao.hp - valor).coerceAtLeast(0)))
+    }
+
+    private suspend fun curarChefao(chefaoId: Long, valor: Int) {
+        val chefao = chefaoDao.buscarPorId(chefaoId) ?: return
+        chefaoDao.upsert(chefao.copy(hp = (chefao.hp + valor).coerceAtMost(chefao.maxHp)))
+    }
+
+    // reverterDanoChefao (desmarcar missão) e regenerarChefao (dia perdido no laço de resetDiario)
+    // são a mesma operação (curar, clamp em maxHp) -- nomes separados só pra espelhar as duas
+    // funções distintas do site, que fazem exatamente a mesma conta em dois call sites diferentes.
+    private suspend fun reverterDanoChefao(chefaoId: Long, valor: Int) = curarChefao(chefaoId, valor)
+    private suspend fun regenerarChefao(chefaoId: Long, valor: Int) = curarChefao(chefaoId, valor)
 
     private suspend fun aplicarItensSincronizados(locaisAntes: List<Missao>, itensFinal: Map<String, com.mooncakecmd.rpghardcore.syncbridge.model.ItemSyncResult>) {
         val porId = locaisAntes.associateBy { it.id }
@@ -151,10 +396,13 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
                     atributos = sincronizado.atributos,
                     categoria = sincronizado.categoria,
                     recorrenciaTipo = sincronizado.recorrencia.tipo,
+                    diaSemana = sincronizado.recorrencia.diaSemana,
                     chefaoId = sincronizado.chefaoId,
                     feitoEm = feitoEmConvertido,
                     feitoHoje = existente?.feitoHoje ?: (registroHoje?.valor == true),
-                    diasSeguidosIncompleta = existente?.diasSeguidosIncompleta ?: 0
+                    diasSeguidosIncompleta = existente?.diasSeguidosIncompleta ?: 0,
+                    ultimoValorConcedido = existente?.ultimoValorConcedido,
+                    diasAntesDoUltimoCompleto = existente?.diasAntesDoUltimoCompleto
                 )
             )
         }
@@ -188,7 +436,7 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
         pontos = pontos,
         atributos = atributos,
         categoria = categoria,
-        recorrencia = RecorrenciaPayload(recorrenciaTipo),
+        recorrencia = RecorrenciaPayload(recorrenciaTipo, diaSemana),
         chefaoId = chefaoId,
         feitoEm = feitoEm.mapValues { (_, v) -> FeitoEmEntry(v.valor, v.atualizadoEm) }
     )
@@ -196,4 +444,12 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
     private fun Chefao.paraSyncPayload() = ChefaoSyncPayload(
         id = id, nome = nome, hp = hp, maxHp = maxHp, estado = estado, dataSelado = dataSelado, respawnEm = respawnEm
     )
+
+    private fun VitalPrefs.paraSyncPayload() = VitalPayload(
+        hp = hp, maxHp = maxHp, streakAtual = streakAtual, streakRecorde = streakRecorde,
+        historicoDiario = historicoDiario.map { HistoricoDiarioEntrySync(it.data, it.hp, it.xp) },
+        ultimaData = ultimaData.ifEmpty { null }
+    )
+
+    private fun VitalPrefs.paraSnapshot() = VitalSnapshot(hp, maxHp, streakAtual, streakRecorde, historicoDiario)
 }
