@@ -99,8 +99,21 @@ fun MissionsScreen(
                 item { StatusSection(vital = vital, danoPrevistoHoje = danoPrevistoHoje) }
                 item { HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp)) }
                 item { SecaoTitulo("Missões de hoje") }
-                items(missoes, key = { it.id }) { missao ->
-                    LinhaMissao(missao, chefoes.find { it.id == missao.chefaoId }, onAlternarMissao)
+                // Agrupa por categoria, preservando a ordem de primeira aparição em `missoes` —
+                // mesmo critério do site (script.js:6561-6568, `categoriasAgrupadas` como objeto JS).
+                val missoesPorCategoria = missoes.groupBy { it.categoria.ifBlank { "Geral" } }
+                for ((categoria, missoesDaCategoria) in missoesPorCategoria) {
+                    item(key = "cat-$categoria") {
+                        Text(
+                            categoria,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(16.dp, 8.dp, 16.dp, 0.dp)
+                        )
+                    }
+                    items(missoesDaCategoria, key = { it.id }) { missao ->
+                        LinhaMissao(missao, chefoes.find { it.id == missao.chefaoId }, onAlternarMissao)
+                    }
                 }
                 item { HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp)) }
                 item {
@@ -150,7 +163,7 @@ private fun LinhaMissao(missao: Missao, chefaoVinculado: Chefao?, onAlternar: (M
         Column(modifier = Modifier.weight(1f)) {
             Text(missao.descricao)
             val sufixoChefao = if (chefaoVinculado != null) " · vs ${chefaoVinculado.nome}" else ""
-            Text("${missao.pontos} XP · ${missao.categoria}$sufixoChefao", style = MaterialTheme.typography.bodySmall)
+            Text("${missao.pontos} XP$sufixoChefao", style = MaterialTheme.typography.bodySmall)
         }
     }
 }
