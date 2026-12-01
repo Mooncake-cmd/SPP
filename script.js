@@ -8214,7 +8214,13 @@ function iguaisPorCampos(a, b, campos) {
     return campos.every(c => JSON.stringify(a[c]) === JSON.stringify(b[c]));
 }
 
-function calcularMudancasLocaisSrsItems(espelho, atual, hadChaves, agora) {
+// Genérico (parametrizado pelos campos) -- reaproveitado por SRS (abaixo, via wrapper fino que
+// mantém a assinatura/chamadas antigas intactas) e por contasFixas (nome/valor/dia/categoria vs
+// proximoVencimento/penalizouVencimento -- ver seção de Finanças): qualquer registro com conteúdo
+// editável + uma sub-estrutura de agendamento tocada por uma ação independente (revisar um card,
+// marcar uma conta como paga) precisa dos DOIS timestamps separados, nunca um só (mesmo motivo do
+// comentário no topo da seção sobre feitoEm/write-skew).
+function calcularMudancasLocaisComAgendamento(espelho, atual, hadChaves, agora, camposConteudo, camposAgendamento) {
     const doc = { ...espelho };
     let mudou = false;
     const hadSet = new Set(hadChaves);
@@ -8224,8 +8230,8 @@ function calcularMudancasLocaisSrsItems(espelho, atual, hadChaves, agora) {
         if (!existente || existente.removido) {
             if (existente && existente.removido && !hadSet.has(chave)) continue;
             doc[chave] = {
-                ...selecionarCampos(item, CAMPOS_CONTEUDO_SRS), atualizadoEmConteudo: agora,
-                ...selecionarCampos(item, CAMPOS_AGENDAMENTO_SRS), atualizadoEmAgendamento: agora,
+                ...selecionarCampos(item, camposConteudo), atualizadoEmConteudo: agora,
+                ...selecionarCampos(item, camposAgendamento), atualizadoEmAgendamento: agora,
                 removido: false
             };
             mudou = true;
@@ -8233,12 +8239,12 @@ function calcularMudancasLocaisSrsItems(espelho, atual, hadChaves, agora) {
         }
         if (!hadSet.has(chave)) continue;
         let novo = existente;
-        if (!iguaisPorCampos(existente, item, CAMPOS_CONTEUDO_SRS)) {
-            novo = { ...novo, ...selecionarCampos(item, CAMPOS_CONTEUDO_SRS), atualizadoEmConteudo: agora };
+        if (!iguaisPorCampos(existente, item, camposConteudo)) {
+            novo = { ...novo, ...selecionarCampos(item, camposConteudo), atualizadoEmConteudo: agora };
             mudou = true;
         }
-        if (!iguaisPorCampos(existente, item, CAMPOS_AGENDAMENTO_SRS)) {
-            novo = { ...novo, ...selecionarCampos(item, CAMPOS_AGENDAMENTO_SRS), atualizadoEmAgendamento: agora };
+        if (!iguaisPorCampos(existente, item, camposAgendamento)) {
+            novo = { ...novo, ...selecionarCampos(item, camposAgendamento), atualizadoEmAgendamento: agora };
             mudou = true;
         }
         doc[chave] = novo;
@@ -8253,7 +8259,7 @@ function calcularMudancasLocaisSrsItems(espelho, atual, hadChaves, agora) {
     return { doc, mudou };
 }
 
-function mergerSrsItems(mapaA, mapaB) {
+function mergerComAgendamento(mapaA, mapaB, camposConteudo, camposAgendamento) {
     const out = {};
     for (const chave of new Set([...Object.keys(mapaA), ...Object.keys(mapaB)])) {
         const a = mapaA[chave], b = mapaB[chave];
@@ -8264,14 +8270,22 @@ function mergerSrsItems(mapaA, mapaB) {
         const aMax = Math.max(a.atualizadoEmConteudo, a.atualizadoEmAgendamento);
         const bMax = Math.max(b.atualizadoEmConteudo, b.atualizadoEmAgendamento);
         out[chave] = {
-            ...selecionarCampos(bVenceConteudo ? b : a, CAMPOS_CONTEUDO_SRS),
+            ...selecionarCampos(bVenceConteudo ? b : a, camposConteudo),
             atualizadoEmConteudo: Math.max(a.atualizadoEmConteudo, b.atualizadoEmConteudo),
-            ...selecionarCampos(bVenceAgendamento ? b : a, CAMPOS_AGENDAMENTO_SRS),
+            ...selecionarCampos(bVenceAgendamento ? b : a, camposAgendamento),
             atualizadoEmAgendamento: Math.max(a.atualizadoEmAgendamento, b.atualizadoEmAgendamento),
             removido: (bMax > aMax) ? !!b.removido : !!a.removido
         };
     }
     return out;
+}
+
+function calcularMudancasLocaisSrsItems(espelho, atual, hadChaves, agora) {
+    return calcularMudancasLocaisComAgendamento(espelho, atual, hadChaves, agora, CAMPOS_CONTEUDO_SRS, CAMPOS_AGENDAMENTO_SRS);
+}
+
+function mergerSrsItems(mapaA, mapaB) {
+    return mergerComAgendamento(mapaA, mapaB, CAMPOS_CONTEUDO_SRS, CAMPOS_AGENDAMENTO_SRS);
 }
 
 // --- Estado de sincronização (espelho/hadChaves/stats publicados) -- NUNCA no "dados" ao vivo, só
@@ -8281,8 +8295,8 @@ function mergerSrsItems(mapaA, mapaB) {
 
 function estadoSyncTelegramPadrao() {
     return {
-        espelhoProgresso: { itens: {}, srsItens: {}, srsRevisoesLog: [], stats: {}, biblioteca: {}, objetivos: {}, recompensas: {}, lembretes: {}, historicoConquistas: {}, chefoes: {} },
-        hadChaves: { itens: [], srsItens: [], biblioteca: [], objetivos: [], recompensas: [], lembretes: [], historicoConquistas: [], chefoes: [] },
+        espelhoProgresso: { itens: {}, srsItens: {}, srsRevisoesLog: [], stats: {}, biblioteca: {}, objetivos: {}, recompensas: {}, lembretes: {}, historicoConquistas: {}, chefoes: {}, lancamentos: {}, metas: {}, categoriasFinancas: {}, contasFixas: {}, orcamentos: {}, historicoInvestimentos: {} },
+        hadChaves: { itens: [], srsItens: [], biblioteca: [], objetivos: [], recompensas: [], lembretes: [], historicoConquistas: [], chefoes: [], lancamentos: [], metas: [], categoriasFinancas: [], contasFixas: [], orcamentos: [], historicoInvestimentos: [] },
         statsNoUltimoSync: { pontosAcumulados: 0, maestriaAcumulada: {}, danoChefoes: {} },
         statsPublicado: { pontosAcumulados: { total: 0 }, maestriaAcumulada: {}, danoChefoes: {} },
         espelhoPosicoes: {},
@@ -8439,7 +8453,7 @@ async function executarSyncTelegram() {
         if (!estado.statsNoUltimoSync.danoChefoes) estado.statsNoUltimoSync.danoChefoes = {};
         if (!estado.statsPublicado.danoChefoes) estado.statsPublicado.danoChefoes = {};
 
-        const remoto = (await lerDocumentoMarcadoTelegram(api, TAG_PROGRESSO_TELEGRAM, ARQUIVO_PROGRESSO_TELEGRAM)) || { itens: {}, srsItens: {}, srsRevisoesLog: [], stats: {}, biblioteca: {}, objetivos: {}, recompensas: {}, lembretes: {}, historicoConquistas: {}, chefoes: {} };
+        const remoto = (await lerDocumentoMarcadoTelegram(api, TAG_PROGRESSO_TELEGRAM, ARQUIVO_PROGRESSO_TELEGRAM)) || { itens: {}, srsItens: {}, srsRevisoesLog: [], stats: {}, biblioteca: {}, objetivos: {}, recompensas: {}, lembretes: {}, historicoConquistas: {}, chefoes: {}, lancamentos: {}, metas: {}, categoriasFinancas: {}, contasFixas: {}, orcamentos: {}, historicoInvestimentos: {} };
 
         // --- Itens (missões) ---
         const mapaItensAtual = arrayComIdParaMapa(dados.itens.map(itemParaSync));
@@ -8462,6 +8476,35 @@ async function executarSyncTelegram() {
         const mapaChefoesAtual = arrayComIdParaMapa(dados.chefoes);
         const { doc: chefoesComMudancas } = calcularMudancasLocais(estado.espelhoProgresso.chefoes || {}, mapaChefoesAtual, estado.hadChaves.chefoes || [], agoraOuSeedTelegram(estado.hadChaves.chefoes, agora), chefoesIguaisPorConteudo);
         const chefoesContentBruto = mergerPorChaveMaisRecente(remoto.chefoes || {}, chefoesComMudancas);
+
+        // --- Finanças: lançamentos e metas (genérico, imutável-ou-raramente-editado) ---
+        const mapaLancamentosAtual = arrayAnotacoesParaMapa(dados.financas.lancamentos);
+        const { doc: lancamentosComMudancas } = calcularMudancasLocais(estado.espelhoProgresso.lancamentos || {}, mapaLancamentosAtual, estado.hadChaves.lancamentos || [], agoraOuSeedTelegram(estado.hadChaves.lancamentos, agora), (a, b) => a.data === b.data && a.tipo === b.tipo && a.categoria === b.categoria && a.valor === b.valor && a.descricao === b.descricao);
+        const lancamentosFinal = mergerPorChaveMaisRecente(remoto.lancamentos || {}, lancamentosComMudancas);
+
+        const mapaMetasAtual = arrayAnotacoesParaMapa(dados.financas.metas);
+        const { doc: metasComMudancas } = calcularMudancasLocais(estado.espelhoProgresso.metas || {}, mapaMetasAtual, estado.hadChaves.metas || [], agoraOuSeedTelegram(estado.hadChaves.metas, agora), (a, b) => a.nome === b.nome && a.valorAlvo === b.valorAlvo && a.valorGuardado === b.valorGuardado && a.prazo === b.prazo && a.bonusXpDado === b.bonusXpDado);
+        const metasFinal = mergerPorChaveMaisRecente(remoto.metas || {}, metasComMudancas);
+
+        // --- Finanças: categorias (lista de strings -- a própria string é a chave) ---
+        const mapaCategoriasAtual = categoriasParaMapa(dados.financas.categorias);
+        const { doc: categoriasComMudancas } = calcularMudancasLocais(estado.espelhoProgresso.categoriasFinancas || {}, mapaCategoriasAtual, estado.hadChaves.categoriasFinancas || [], agoraOuSeedTelegram(estado.hadChaves.categoriasFinancas, agora), (a, b) => a.nome === b.nome);
+        const categoriasFinal = mergerPorChaveMaisRecente(remoto.categoriasFinancas || {}, categoriasComMudancas);
+
+        // --- Finanças: contas fixas (conteúdo + agendamento separados, ver calcularMudancasLocaisContasFixas) ---
+        const mapaContasFixasAtual = arrayComIdParaMapa(dados.financas.contasFixas);
+        const { doc: contasFixasComMudancas } = calcularMudancasLocaisContasFixas(estado.espelhoProgresso.contasFixas || {}, mapaContasFixasAtual, estado.hadChaves.contasFixas || [], agoraOuSeedTelegram(estado.hadChaves.contasFixas, agora));
+        const contasFixasFinal = mergerContasFixas(remoto.contasFixas || {}, contasFixasComMudancas);
+
+        // --- Finanças: orçamentos (mapa {categoria: limite}) ---
+        const mapaOrcamentosAtual = orcamentosParaMapa(dados.financas.orcamentos);
+        const { doc: orcamentosComMudancas } = calcularMudancasLocais(estado.espelhoProgresso.orcamentos || {}, mapaOrcamentosAtual, estado.hadChaves.orcamentos || [], agoraOuSeedTelegram(estado.hadChaves.orcamentos, agora), (a, b) => a.valor === b.valor);
+        const orcamentosFinal = mergerPorChaveMaisRecente(remoto.orcamentos || {}, orcamentosComMudancas);
+
+        // --- Finanças: histórico de investimentos (bruto imutável; rendimentoValor/rendimentoPercentual são recalculados pós-merge por recalcularHistoricoInvestimentos, nunca confiados do merge em si) ---
+        const mapaHistoricoInvestAtual = arrayAnotacoesParaMapa(dados.financas.investimentos.historico);
+        const { doc: historicoInvestComMudancas } = calcularMudancasLocais(estado.espelhoProgresso.historicoInvestimentos || {}, mapaHistoricoInvestAtual, estado.hadChaves.historicoInvestimentos || [], agoraOuSeedTelegram(estado.hadChaves.historicoInvestimentos, agora), iguaisConteudoInvestimento);
+        const historicoInvestFinal = mergerPorChaveMaisRecente(remoto.historicoInvestimentos || {}, historicoInvestComMudancas);
 
         // --- Stats (XP/maestria) por delta, um aparelho nunca conta a própria contribuição 2x ---
         const pontosAntesDoMerge = dados.pontosAcumulados;
@@ -8542,7 +8585,9 @@ async function executarSyncTelegram() {
         const progressoFinal = {
             itens: itensFinal, srsItens: srsFinal, srsRevisoesLog: logFinal, stats: statsFinal, biblioteca: bibliotecaFinal,
             objetivos: objetivosFinal, recompensas: recompensasFinal, lembretes: lembretesFinal, historicoConquistas: conquistasFinal,
-            chefoes: chefoesContentFinal
+            chefoes: chefoesContentFinal,
+            lancamentos: lancamentosFinal, metas: metasFinal, categoriasFinancas: categoriasFinal,
+            contasFixas: contasFixasFinal, orcamentos: orcamentosFinal, historicoInvestimentos: historicoInvestFinal
         };
 
         if (JSON.stringify(progressoFinal) !== JSON.stringify(remoto)) {
@@ -8562,6 +8607,12 @@ async function executarSyncTelegram() {
         aplicarLembretesSincronizados(lembretesFinal);
         dados.historicoConquistas = aplicarListaSimplesSincronizada(conquistasFinal, dados.historicoConquistas);
         aplicarChefoesSincronizados(chefoesContentFinal, danoChefoesFinal);
+        dados.financas.lancamentos = aplicarListaSimplesSincronizada(lancamentosFinal, dados.financas.lancamentos);
+        dados.financas.metas = aplicarListaSimplesSincronizada(metasFinal, dados.financas.metas);
+        dados.financas.categorias = mapaParaCategorias(categoriasFinal, dados.financas.categorias);
+        aplicarContasFixasSincronizadas(contasFixasFinal);
+        dados.financas.orcamentos = mapaParaOrcamentos(orcamentosFinal);
+        aplicarHistoricoInvestimentosSincronizado(historicoInvestFinal, dados.financas.investimentos.historico);
 
         estado.espelhoProgresso = progressoFinal;
         estado.hadChaves.itens = Object.keys(itensFinal).filter(k => !itensFinal[k].removido);
@@ -8572,6 +8623,12 @@ async function executarSyncTelegram() {
         estado.hadChaves.lembretes = Object.keys(lembretesFinal).filter(k => !lembretesFinal[k].removido);
         estado.hadChaves.historicoConquistas = Object.keys(conquistasFinal).filter(k => !conquistasFinal[k].removido);
         estado.hadChaves.chefoes = Object.keys(chefoesContentFinal).filter(k => !chefoesContentFinal[k].removido);
+        estado.hadChaves.lancamentos = Object.keys(lancamentosFinal).filter(k => !lancamentosFinal[k].removido);
+        estado.hadChaves.metas = Object.keys(metasFinal).filter(k => !metasFinal[k].removido);
+        estado.hadChaves.categoriasFinancas = Object.keys(categoriasFinal).filter(k => !categoriasFinal[k].removido);
+        estado.hadChaves.contasFixas = Object.keys(contasFixasFinal).filter(k => !contasFixasFinal[k].removido);
+        estado.hadChaves.orcamentos = Object.keys(orcamentosFinal).filter(k => !orcamentosFinal[k].removido);
+        estado.hadChaves.historicoInvestimentos = Object.keys(historicoInvestFinal).filter(k => !historicoInvestFinal[k].removido);
         estado.statsNoUltimoSync = { pontosAcumulados: pontosFinal, maestriaAcumulada: maestriaFinal, danoChefoes: danoChefoesFinal };
         estado.statsPublicado = { pontosAcumulados: deltaPontos, maestriaAcumulada: deltaMaestria, danoChefoes: deltaDanoChefoes };
         salvarEstadoSyncTelegram(estado);
@@ -8902,6 +8959,99 @@ function aplicarChefoesSincronizados(chefoesContentFinalMapa, danoChefoesFinal) 
         resultado.push(comHp({ id: sincronizado.id, ...selecionarCampos(sincronizado, CAMPOS_CONTEUDO_CHEFAO) }));
     }
     dados.chefoes = resultado;
+}
+
+// --- Finanças: lançamentos e metas são imutáveis-ou-raramente-editados (reaproveitam
+// --- calcularMudancasLocais/mergerPorChaveMaisRecente genéricos direto, igual recompensas);
+// --- categorias é uma lista de STRINGS simples (sem id -- a própria string é a chave); contasFixas
+// --- precisa de conteúdo+agendamento separados (marcarContaFixaPaga só muda agendamento, uma edição
+// --- de nome/valor concorrente não pode se perder, nem o contrário -- mesmo padrão de SRS, ver
+// --- calcularMudancasLocaisComAgendamento/mergerComAgendamento genéricos acima); orçamentos é um
+// --- mapa {categoria: limite}; investimentos.historico sincroniza o BRUTO (valorTotal/aporte) como
+// --- imutável, mas rendimentoValor/rendimentoPercentual são SEMPRE recalculados depois do merge
+// --- (nunca confiados do que cada aparelho calculou sozinho, baseado só no que ELE conhecia como
+// --- "registro anterior" -- depois de mesclar com outro aparelho, o predecessor de verdade na linha
+// --- do tempo pode ser outro). _penalidadesOrcamento e penalizouVencimento ficam de fora da conta de
+// --- HP (-15/-10) de propósito: até o HP em si ser sincronizado (última categoria do plano), cada
+// --- aparelho continua controlando sozinho se já aplicou a própria penalidade.
+function categoriasParaMapa(categorias) {
+    const mapa = {};
+    for (const nome of (categorias || [])) mapa[nome] = { nome, removido: false };
+    return mapa;
+}
+// Categoria nova (de outro aparelho) entra no FIM -- mesma convenção de adicionarCategoriaFinancas (push).
+function mapaParaCategorias(mapa, ordemLocalAtual) {
+    const vistos = new Set();
+    const resultado = [];
+    for (const nome of (ordemLocalAtual || [])) {
+        vistos.add(nome);
+        const atualizado = mapa[nome];
+        if (atualizado && !atualizado.removido) resultado.push(nome);
+    }
+    for (const [nome, registro] of Object.entries(mapa)) {
+        if (!vistos.has(nome) && !registro.removido) resultado.push(nome);
+    }
+    return resultado;
+}
+
+const CAMPOS_CONTEUDO_CONTA_FIXA = ["nome", "valor", "diaVencimento", "categoria"];
+const CAMPOS_AGENDAMENTO_CONTA_FIXA = ["proximoVencimento", "penalizouVencimento"];
+function calcularMudancasLocaisContasFixas(espelho, atual, hadChaves, agora) {
+    return calcularMudancasLocaisComAgendamento(espelho, atual, hadChaves, agora, CAMPOS_CONTEUDO_CONTA_FIXA, CAMPOS_AGENDAMENTO_CONTA_FIXA);
+}
+function mergerContasFixas(mapaA, mapaB) {
+    return mergerComAgendamento(mapaA, mapaB, CAMPOS_CONTEUDO_CONTA_FIXA, CAMPOS_AGENDAMENTO_CONTA_FIXA);
+}
+function aplicarContasFixasSincronizadas(contasFixasFinalMapa) {
+    const camposTodos = [...CAMPOS_CONTEUDO_CONTA_FIXA, ...CAMPOS_AGENDAMENTO_CONTA_FIXA];
+    const vistos = new Set();
+    const resultado = [];
+    for (const contaLocal of dados.financas.contasFixas) {
+        const chave = String(contaLocal.id);
+        vistos.add(chave);
+        const sincronizado = contasFixasFinalMapa[chave];
+        if (!sincronizado || sincronizado.removido) continue;
+        resultado.push({ ...contaLocal, ...selecionarCampos(sincronizado, camposTodos) });
+    }
+    for (const [chave, sincronizado] of Object.entries(contasFixasFinalMapa)) {
+        if (vistos.has(chave) || sincronizado.removido) continue;
+        resultado.push({ id: sincronizado.id, ...selecionarCampos(sincronizado, camposTodos) });
+    }
+    dados.financas.contasFixas = resultado;
+}
+
+function orcamentosParaMapa(orcamentos) {
+    const mapa = {};
+    for (const [categoria, valor] of Object.entries(orcamentos || {})) mapa[categoria] = { valor, removido: false };
+    return mapa;
+}
+function mapaParaOrcamentos(mapa) {
+    const out = {};
+    for (const [categoria, registro] of Object.entries(mapa)) {
+        if (!registro.removido) out[categoria] = registro.valor;
+    }
+    return out;
+}
+
+const iguaisConteudoInvestimento = (a, b) => a.data === b.data && a.valorTotal === b.valorTotal && (a.aporte || 0) === (b.aporte || 0) && a.lancamentoId === b.lancamentoId;
+// Mesma fórmula de registrarAtualizacaoInvestimento, só que como um passo de NORMALIZAÇÃO pós-merge
+// -- cada aparelho só calculou o próprio rendimento contra o que ELE conhecia como último registro
+// no momento em que criou o seu; depois de mesclar com outro aparelho, o predecessor de verdade na
+// ordem cronológica pode ser outro, então o valor que cada um calculou sozinho não é confiável.
+function recalcularHistoricoInvestimentos(historico) {
+    const ordenado = [...historico].sort((a, b) => a.data.localeCompare(b.data) || a.id - b.id);
+    let anterior = null;
+    for (const h of ordenado) {
+        const aporte = h.aporte || 0;
+        h.rendimentoValor = anterior ? (h.valorTotal - anterior.valorTotal) - aporte : 0;
+        h.rendimentoPercentual = (anterior && anterior.valorTotal > 0) ? (h.rendimentoValor / anterior.valorTotal) * 100 : 0;
+        anterior = h;
+    }
+    return ordenado;
+}
+function aplicarHistoricoInvestimentosSincronizado(historicoFinalMapa, arrayLocalAtual) {
+    const bruto = mapaParaArrayAnotacoes(historicoFinalMapa, arrayLocalAtual);
+    dados.financas.investimentos.historico = recalcularHistoricoInvestimentos(bruto);
 }
 
 // Posições de leitura: documento separado e leve (atualiza a cada virada de página -- subir o
