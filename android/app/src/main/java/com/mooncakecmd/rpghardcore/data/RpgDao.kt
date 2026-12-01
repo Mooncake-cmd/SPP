@@ -1,0 +1,50 @@
+package com.mooncakecmd.rpghardcore.data
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Upsert
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface MissaoDao {
+    @Query("SELECT * FROM missoes ORDER BY id DESC")
+    fun observarTodas(): Flow<List<Missao>>
+
+    @Query("SELECT * FROM missoes")
+    suspend fun listarTodas(): List<Missao>
+
+    @Upsert
+    suspend fun upsert(missao: Missao)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun inserirTodas(missoes: List<Missao>)
+
+    @Query("DELETE FROM missoes WHERE id = :id")
+    suspend fun remover(id: Long)
+}
+
+@Dao
+interface ChefaoDao {
+    @Query("SELECT * FROM chefoes ORDER BY id DESC")
+    fun observarTodos(): Flow<List<Chefao>>
+
+    @Query("SELECT * FROM chefoes")
+    suspend fun listarTodos(): List<Chefao>
+
+    @Upsert
+    suspend fun upsert(chefao: Chefao)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun inserirTodos(chefoes: List<Chefao>)
+}
+
+@Dao
+interface ConquistaDao {
+    @Query("SELECT * FROM conquistas")
+    suspend fun listarTodas(): List<Conquista>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun inserirTodas(conquistas: List<Conquista>)
+}

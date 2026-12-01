@@ -9,7 +9,16 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.WebViewAssetLoader
 import com.mooncakecmd.rpghardcore.syncbridge.model.CheckTeleprotoResult
+import com.mooncakecmd.rpghardcore.syncbridge.model.ConfirmarCodigoResult
+import com.mooncakecmd.rpghardcore.syncbridge.model.CredenciaisTelegram
+import com.mooncakecmd.rpghardcore.syncbridge.model.EnviarCodigoResult
+import com.mooncakecmd.rpghardcore.syncbridge.model.EstadoLoginTelegram
 import com.mooncakecmd.rpghardcore.syncbridge.model.ItemComTimestamp
+import com.mooncakecmd.rpghardcore.syncbridge.model.ResolverConflitoVitalRequest
+import com.mooncakecmd.rpghardcore.syncbridge.model.ResolverConflitoVitalResult
+import com.mooncakecmd.rpghardcore.syncbridge.model.SyncProgressoRequest
+import com.mooncakecmd.rpghardcore.syncbridge.model.SyncProgressoResult
+import com.mooncakecmd.rpghardcore.syncbridge.model.VitalConflict
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -109,6 +118,59 @@ class SyncBridge internal constructor(context: Context) {
         return json.decodeFromString(resultJson)
     }
 
+    // --- Fase 3: login do Telegram ----------------------------------------------------------------
+
+    suspend fun estadoLogin(): EstadoLoginTelegram = json.decodeFromString(invocarEAguardar("estadoLogin"))
+
+    suspend fun salvarCredenciais(apiId: Int, apiHash: String) {
+        invocarEAguardar("salvarCredenciais", json.encodeToString(CredenciaisTelegram(apiId, apiHash)))
+    }
+
+    suspend fun loginEnviarCodigo(telefone: String): EnviarCodigoResult =
+        json.decodeFromString(invocarEAguardar("loginEnviarCodigo", json.encodeToString(TelefonePayload(telefone))))
+
+    suspend fun loginConfirmarCodigo(codigo: String): ConfirmarCodigoResult =
+        json.decodeFromString(invocarEAguardar("loginConfirmarCodigo", json.encodeToString(CodigoPayload(codigo))))
+
+    suspend fun loginConfirmarSenha(senha: String) {
+        invocarEAguardar("loginConfirmarSenha", json.encodeToString(SenhaPayload(senha)))
+    }
+
+    suspend fun loginFinalizar() {
+        invocarEAguardar("loginFinalizar")
+    }
+
+    suspend fun desconectar() {
+        invocarEAguardar("desconectar")
+    }
+
+    // --- Fase 3: sincronização real (missões + chefões) -------------------------------------------
+
+    /**
+     * Uma passada de sincronização de verdade -- `categoriasLocais` é SEMPRE o subconjunto esparso
+     * que o Android entende nesta fase (itens/statsOwn/chefoes); qualquer outra categoria do site
+     * (vital, biblioteca, finanças, ...) passa por `remoto` intocada dentro de sync-engine.js (ver
+     * plano §1). Lança SyncBridgeException se o Telegram não estiver conectado neste aparelho.
+     */
+    suspend fun sincronizarProgresso(request: SyncProgressoRequest): SyncProgressoResult =
+        json.decodeFromString(invocarEAguardar("sincronizarProgresso", json.encodeToString(request)))
+
+    /** Resolve um conflito de HP/streak pendente (ver plano §2.5) -- "local" ou "remoto". Devolve
+     * `null` se não havia nenhum conflito pendente pra resolver. */
+    suspend fun resolverConflitoVital(escolha: String): ResolverConflitoVitalResult =
+        json.decodeFromString(invocarEAguardar("resolverConflitoVital", json.encodeToString(ResolverConflitoVitalRequest(escolha))))
+
+    /** Conflito já pendente de uma sincronização anterior, se houver -- ver plano, Fase 3 ("mesmo
+     * sem tela de HP/streak, nunca perder um conflito em silêncio"). */
+    suspend fun conflitoVitalPendente(): VitalConflict? =
+        json.decodeFromString(invocarEAguardar("conflitoVitalPendente"))
+
     @Serializable
     private data class PocMergePayload(val a: Map<String, ItemComTimestamp>, val b: Map<String, ItemComTimestamp>)
+    @Serializable
+    private data class TelefonePayload(val telefone: String)
+    @Serializable
+    private data class CodigoPayload(val codigo: String)
+    @Serializable
+    private data class SenhaPayload(val senha: String)
 }

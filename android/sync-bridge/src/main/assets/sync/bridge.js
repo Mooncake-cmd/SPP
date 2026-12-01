@@ -36,5 +36,115 @@ window.__spp = {
                 temStringSession: typeof mod.StringSession === "function"
             };
         });
+    },
+
+    // --- Fase 3: login do Telegram + sincronização real -----------------------------------------
+
+    estadoLogin(requestId) {
+        responder(requestId, () => ({
+            temCredenciais: !!se.obterCredenciaisTelegram(),
+            temSessao: !!se.obterSessaoTelegram()
+        }));
+    },
+    salvarCredenciais(requestId, payloadJson) {
+        responder(requestId, () => {
+            const { apiId, apiHash } = JSON.parse(payloadJson);
+            se.salvarCredenciaisTelegram(apiId, apiHash);
+            return {};
+        });
+    },
+    // Login em etapas -- mesmo fluxo de script.js (telegramLoginEnviarCodigo/ConfirmarCodigo/
+    // ConfirmarSenha/finalizarLoginTelegram), só que exposto pra ponte em vez de chamado direto por
+    // um onclick de modal. `loginEmAndamento` (abaixo) fica vivo entre as chamadas de uma mesma
+    // tentativa de login -- igual a `loginTelegramEmAndamento` no site.
+    async loginEnviarCodigo(requestId, payloadJson) {
+        responder(requestId, async () => {
+            const { telefone } = JSON.parse(payloadJson);
+            const mod = await se.carregarTeleproto();
+            const credenciais = se.obterCredenciaisTelegram();
+            if (!credenciais) throw new Error("Preencha api_id e api_hash antes.");
+            loginEmAndamento = se.criarLoginTelegram(mod, credenciais);
+            const { porApp } = await loginEmAndamento.enviarCodigo(telefone);
+            return { porApp };
+        });
+    },
+    loginConfirmarCodigo(requestId, payloadJson) {
+        responder(requestId, async () => {
+            const { codigo } = JSON.parse(payloadJson);
+            const resultado = await loginEmAndamento.confirmarCodigo(codigo);
+            return { resultado }; // "ok" | "senha"
+        });
+    },
+    loginConfirmarSenha(requestId, payloadJson) {
+        responder(requestId, async () => {
+            const { senha } = JSON.parse(payloadJson);
+            await loginEmAndamento.confirmarSenha(senha);
+            return {};
+        });
+    },
+    loginFinalizar(requestId) {
+        responder(requestId, async () => {
+            const { sessao } = await loginEmAndamento.finalizar();
+            se.salvarSessaoTelegram(sessao);
+            loginEmAndamento = null;
+            return {};
+        });
+    },
+    desconectar(requestId) {
+        responder(requestId, async () => {
+            const credenciais = se.obterCredenciaisTelegram();
+            const sessao = se.obterSessaoTelegram();
+            se.limparSessaoTelegram();
+            if (credenciais && sessao) await se.desconectarTelegram(credenciais, sessao);
+            return {};
+        });
+    },
+
+    // Uma passada de sincronização real. `payloadJson` = { categoriasLocais, diasRespawnMs } --
+    // `categoriasLocais` já no formato esparso que sync-engine.js:sincronizarProgresso espera (ver
+    // plano §1); o Android, na Fase 3, só preenche itens/statsOwn/chefoes (nunca vital/biblioteca/
+    // finanças/etc. -- essas categorias continuam passando por `remoto` intocadas). NÃO registra
+    // callback de push em tempo real aqui de propósito (ver nota na Fase 3 do plano): sem um jeito
+    // ainda limpo de bridge.js pedir o estado local FRESCO de volta pro Kotlin de forma síncrona,
+    // sincronizar fica sob demanda (ao abrir o app / editar algo / botão manual), nunca autônomo.
+    sincronizarProgresso(requestId, payloadJson) {
+        responder(requestId, async () => {
+            const credenciais = se.obterCredenciaisTelegram();
+            const sessao = se.obterSessaoTelegram();
+            if (!credenciais || !sessao) throw new Error("Telegram não conectado neste aparelho.");
+            const { categoriasLocais, diasRespawnMs } = JSON.parse(payloadJson);
+            const mod = await se.carregarTeleproto();
+            const cliente = await se.obterClienteTelegramConectado(mod, credenciais, sessao);
+            const api = se.criarApiTelegram(mod, cliente);
+            const agora = Date.now();
+            const meuId = se.obterIdDispositivoSync();
+            const estado = se.obterEstadoSyncTelegram();
+            const resultado = await se.sincronizarProgresso(api, estado, agora, meuId, categoriasLocais, { diasRespawnMs });
+            se.salvarEstadoSyncTelegram(resultado.estado);
+            return {
+                itensFinal: resultado.itensFinal,
+                chefoesContentFinal: resultado.chefoesContentFinal,
+                danoChefoesFinal: resultado.danoChefoesFinal,
+                novasConquistas: resultado.novasConquistas,
+                pontosFinal: resultado.pontosFinal,
+                maestriaFinal: resultado.maestriaFinal,
+                vitalConflict: resultado.vitalConflict || null
+            };
+        });
+    },
+    // Resolve um conflito de HP/streak já pendente (detectado numa sincronizarProgresso anterior --
+    // ver obterConflitoVitalPendente/resolverConflitoVital em sync-engine.js). O Android não tem
+    // tela de HP/streak própria na Fase 3, então só usa isto pra limpar o estado e nunca travar o
+    // app esperando uma resolução que ele não tem como oferecer de verdade (ver plano, Fase 3).
+    resolverConflitoVital(requestId, payloadJson) {
+        responder(requestId, () => {
+            const { escolha } = JSON.parse(payloadJson);
+            return { vencedor: se.resolverConflitoVital(escolha) };
+        });
+    },
+    conflitoVitalPendente(requestId) {
+        responder(requestId, () => se.obterConflitoVitalPendente());
     }
 };
+
+let loginEmAndamento = null;
