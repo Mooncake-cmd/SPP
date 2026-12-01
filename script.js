@@ -8281,10 +8281,10 @@ function mergerSrsItems(mapaA, mapaB) {
 
 function estadoSyncTelegramPadrao() {
     return {
-        espelhoProgresso: { itens: {}, srsItens: {}, srsRevisoesLog: [], stats: {}, biblioteca: {}, objetivos: {}, recompensas: {}, lembretes: {}, historicoConquistas: {} },
-        hadChaves: { itens: [], srsItens: [], biblioteca: [], objetivos: [], recompensas: [], lembretes: [], historicoConquistas: [] },
-        statsNoUltimoSync: { pontosAcumulados: 0, maestriaAcumulada: {} },
-        statsPublicado: { pontosAcumulados: { total: 0 }, maestriaAcumulada: {} },
+        espelhoProgresso: { itens: {}, srsItens: {}, srsRevisoesLog: [], stats: {}, biblioteca: {}, objetivos: {}, recompensas: {}, lembretes: {}, historicoConquistas: {}, chefoes: {} },
+        hadChaves: { itens: [], srsItens: [], biblioteca: [], objetivos: [], recompensas: [], lembretes: [], historicoConquistas: [], chefoes: [] },
+        statsNoUltimoSync: { pontosAcumulados: 0, maestriaAcumulada: {}, danoChefoes: {} },
+        statsPublicado: { pontosAcumulados: { total: 0 }, maestriaAcumulada: {}, danoChefoes: {} },
         espelhoPosicoes: {},
         hadChavesPosicoes: []
     };
@@ -8432,8 +8432,14 @@ async function executarSyncTelegram() {
         const agora = Date.now();
         const meuId = obterIdDispositivoSync();
         const estado = obterEstadoSyncTelegram();
+        // Migração: quem já tinha um estado de sync salvo de ANTES dos chefões existirem não ganha
+        // o default de estadoSyncTelegramPadrao() aqui -- obterEstadoSyncTelegram só faz um merge
+        // RASO (o statsNoUltimoSync/statsPublicado salvo substitui o default inteiro, não campo a
+        // campo), então statsNoUltimoSync.danoChefoes podia continuar undefined pra sempre.
+        if (!estado.statsNoUltimoSync.danoChefoes) estado.statsNoUltimoSync.danoChefoes = {};
+        if (!estado.statsPublicado.danoChefoes) estado.statsPublicado.danoChefoes = {};
 
-        const remoto = (await lerDocumentoMarcadoTelegram(api, TAG_PROGRESSO_TELEGRAM, ARQUIVO_PROGRESSO_TELEGRAM)) || { itens: {}, srsItens: {}, srsRevisoesLog: [], stats: {}, biblioteca: {}, objetivos: {}, recompensas: {}, lembretes: {}, historicoConquistas: {} };
+        const remoto = (await lerDocumentoMarcadoTelegram(api, TAG_PROGRESSO_TELEGRAM, ARQUIVO_PROGRESSO_TELEGRAM)) || { itens: {}, srsItens: {}, srsRevisoesLog: [], stats: {}, biblioteca: {}, objetivos: {}, recompensas: {}, lembretes: {}, historicoConquistas: {}, chefoes: {} };
 
         // --- Itens (missões) ---
         const mapaItensAtual = arrayComIdParaMapa(dados.itens.map(itemParaSync));
@@ -8448,11 +8454,45 @@ async function executarSyncTelegram() {
         // --- Log de revisões (histórico puro, só união) ---
         const logFinal = mergeLogsRevisao(dados.srsRevisoesLog || [], remoto.srsRevisoesLog || []);
 
+        // --- Chefões: conteúdo (nome/maxHp/estado/dataSelado/respawnEm) calculado AQUI, antes do
+        // --- bloco de stats -- o mecanismo de dano por delta abaixo precisa comparar contra o
+        // --- conteúdo já mesclado pra detectar respawn/revivificação (ver comentário lá). O restante
+        // --- do conteúdo (a transição ativo->selado por SOMA de dano) só é completado depois, quando
+        // --- danoChefoesFinal já existir (ver completarTransicaoChefoes, mais abaixo).
+        const mapaChefoesAtual = arrayComIdParaMapa(dados.chefoes);
+        const { doc: chefoesComMudancas } = calcularMudancasLocais(estado.espelhoProgresso.chefoes || {}, mapaChefoesAtual, estado.hadChaves.chefoes || [], agoraOuSeedTelegram(estado.hadChaves.chefoes, agora), chefoesIguaisPorConteudo);
+        const chefoesContentBruto = mergerPorChaveMaisRecente(remoto.chefoes || {}, chefoesComMudancas);
+
         // --- Stats (XP/maestria) por delta, um aparelho nunca conta a própria contribuição 2x ---
         const pontosAntesDoMerge = dados.pontosAcumulados;
         const maestriaAntesDoMerge = dados.maestriaAcumulada || {};
+        // Dano de chefão usa o MESMO mecanismo de delta, chaveado por chefaoId em vez de nome de
+        // atributo fixo: "quanto dano este aparelho já reflete no HP local" (maxHp-hp) por chefão,
+        // publicado como delta desde a última sincronização -- dano vindo de missões em aparelhos
+        // diferentes precisa SOMAR, nunca sobrescrever (ver aplicarChefoesSincronizados).
+        const danoChefoesAntesDoMerge = {};
+        dados.chefoes.forEach(c => { danoChefoesAntesDoMerge[c.id] = c.maxHp - c.hp; });
+        // Respawn/revivificação (cura total do chefão, fora do mecanismo de dano por delta -- ver
+        // verificarRespawnChefoes/reverterDanoChefao) desde a ÚLTIMA sincronização deste aparelho:
+        // o espelho (o que eu vi da última vez) mostrava "selado", mas o conteúdo JÁ MESCLADO agora
+        // mostra "ativo" -- vindo de QUALQUER aparelho, inclusive deste, se foi ele que respawnou
+        // localmente. Dano de ANTES do respawn não é dano do NOVO ciclo de luta: reseta a própria
+        // leitura atual E a contagem (baseline/publicado) desse chefão pra 0 -- sem isso, um aparelho
+        // cujo HP local ainda estivesse "atrasado" (0, do ciclo antigo) ia comparar contra uma baseline
+        // igualmente atrasada e se achar no direito de publicar a DIFERENÇA como se fosse dano/cura que
+        // ele mesmo aplicou, inflando ou reduzindo o total somado por puro atraso de sincronização, não
+        // por nenhuma ação de verdade.
+        for (const chave of Object.keys(chefoesContentBruto)) {
+            const eraSeladoNoEspelho = (estado.espelhoProgresso.chefoes || {})[chave] && (estado.espelhoProgresso.chefoes || {})[chave].estado === "selado";
+            if (eraSeladoNoEspelho && chefoesContentBruto[chave].estado === "ativo") {
+                danoChefoesAntesDoMerge[chave] = 0;
+                estado.statsNoUltimoSync.danoChefoes[chave] = 0;
+                estado.statsPublicado.danoChefoes[chave] = 0;
+            }
+        }
         const deltaPontos = calcularContribuicaoPropriaPorDelta({ total: pontosAntesDoMerge }, { total: estado.statsNoUltimoSync.pontosAcumulados || 0 }, estado.statsPublicado.pontosAcumulados || { total: 0 });
         const deltaMaestria = calcularContribuicaoPropriaPorDelta(maestriaAntesDoMerge, estado.statsNoUltimoSync.maestriaAcumulada || {}, estado.statsPublicado.maestriaAcumulada || {});
+        const deltaDanoChefoes = calcularContribuicaoPropriaPorDelta(danoChefoesAntesDoMerge, estado.statsNoUltimoSync.danoChefoes || {}, estado.statsPublicado.danoChefoes || {});
         // NOVO: sobrescreve a PRÓPRIA chave direto, sem passar por mergerPorChaveMaisRecente -- cada
         // aparelho só escreve a própria chave, nunca disputa com a de outro, então comparar timestamp
         // aqui não faz sentido e tem um bug real: numa sincronização rápida (2 sincronizações deste
@@ -8460,9 +8500,10 @@ async function executarSyncTelegram() {
         // já publicado por ele mesmo -- e ">" (não ">=") recusava a atualização, fazendo uma
         // contribuição nova de XP desaparecer silenciosamente pros outros aparelhos (achado testando
         // várias rodadas em sequência rápida).
-        const statsFinal = { ...(remoto.stats || {}), [meuId]: { atualizadoEm: agora, pontosAcumulados: deltaPontos, maestriaAcumulada: deltaMaestria } };
+        const statsFinal = { ...(remoto.stats || {}), [meuId]: { atualizadoEm: agora, pontosAcumulados: deltaPontos, maestriaAcumulada: deltaMaestria, danoChefoes: deltaDanoChefoes } };
         const pontosFinal = valorFinalComOutrosDispositivos(deltaPontos, statsFinal, meuId, s => s.pontosAcumulados).total;
         const maestriaFinal = valorFinalComOutrosDispositivos(deltaMaestria, statsFinal, meuId, s => s.maestriaAcumulada);
+        const danoChefoesFinal = valorFinalComOutrosDispositivos(deltaDanoChefoes, statsFinal, meuId, s => s.danoChefoes || {});
 
         // --- Biblioteca (organização + anotações; arquivo em si não viaja aqui -- ver próxima etapa) ---
         const mapaBibliotecaAtual = arrayBibliotecaParaMapa(dados.biblioteca);
@@ -8473,6 +8514,17 @@ async function executarSyncTelegram() {
         const mapaObjetivosAtual = arrayComIdParaMapa(dados.objetivos);
         const { doc: objetivosComMudancas } = calcularMudancasLocaisObjetivos(estado.espelhoProgresso.objetivos || {}, mapaObjetivosAtual, estado.hadChaves.objetivos || [], agoraOuSeedTelegram(estado.hadChaves.objetivos, agora), objetivosIguaisPorConteudo);
         const objetivosFinal = mergerObjetivos(remoto.objetivos || {}, objetivosComMudancas);
+
+        // --- Chefões: completa no CONTEÚDO (chefoesContentBruto, calculado antes do bloco de stats)
+        // --- a transição que a SOMA de dano entre aparelhos provoca mas que NENHUM aparelho,
+        // --- individualmente, viu acontecer -- precisa rodar ANTES do bloco de histórico de
+        // --- conquistas abaixo (não só antes de progressoFinal): completarTransicaoChefoes empurra a
+        // --- conquista nova direto em dados.historicoConquistas como efeito colateral, e aplicarXxx
+        // --- do histórico RECONSTRÓI o array inteiro a partir de conquistasFinal -- se conquistasFinal
+        // --- fosse calculado ANTES desse empurrão, a entrada nova não teria chave lá e seria
+        // --- descartada em silêncio pelo próprio aplicarListaSimplesSincronizada (bug real, achado
+        // --- testando: a conquista "desaparecia" mesmo tendo sido criada corretamente).
+        const chefoesContentFinal = completarTransicaoChefoes(chefoesContentBruto, danoChefoesFinal, agora);
 
         // --- Recompensas, lembretes, histórico de conquistas (imutáveis, só adicionar/remover) ---
         const mapaRecompensasAtual = arrayComIdParaMapa(dados.recompensas);
@@ -8489,7 +8541,8 @@ async function executarSyncTelegram() {
 
         const progressoFinal = {
             itens: itensFinal, srsItens: srsFinal, srsRevisoesLog: logFinal, stats: statsFinal, biblioteca: bibliotecaFinal,
-            objetivos: objetivosFinal, recompensas: recompensasFinal, lembretes: lembretesFinal, historicoConquistas: conquistasFinal
+            objetivos: objetivosFinal, recompensas: recompensasFinal, lembretes: lembretesFinal, historicoConquistas: conquistasFinal,
+            chefoes: chefoesContentFinal
         };
 
         if (JSON.stringify(progressoFinal) !== JSON.stringify(remoto)) {
@@ -8508,6 +8561,7 @@ async function executarSyncTelegram() {
         dados.recompensas = aplicarListaSimplesSincronizada(recompensasFinal, dados.recompensas);
         aplicarLembretesSincronizados(lembretesFinal);
         dados.historicoConquistas = aplicarListaSimplesSincronizada(conquistasFinal, dados.historicoConquistas);
+        aplicarChefoesSincronizados(chefoesContentFinal, danoChefoesFinal);
 
         estado.espelhoProgresso = progressoFinal;
         estado.hadChaves.itens = Object.keys(itensFinal).filter(k => !itensFinal[k].removido);
@@ -8517,8 +8571,9 @@ async function executarSyncTelegram() {
         estado.hadChaves.recompensas = Object.keys(recompensasFinal).filter(k => !recompensasFinal[k].removido);
         estado.hadChaves.lembretes = Object.keys(lembretesFinal).filter(k => !lembretesFinal[k].removido);
         estado.hadChaves.historicoConquistas = Object.keys(conquistasFinal).filter(k => !conquistasFinal[k].removido);
-        estado.statsNoUltimoSync = { pontosAcumulados: pontosFinal, maestriaAcumulada: maestriaFinal };
-        estado.statsPublicado = { pontosAcumulados: deltaPontos, maestriaAcumulada: deltaMaestria };
+        estado.hadChaves.chefoes = Object.keys(chefoesContentFinal).filter(k => !chefoesContentFinal[k].removido);
+        estado.statsNoUltimoSync = { pontosAcumulados: pontosFinal, maestriaAcumulada: maestriaFinal, danoChefoes: danoChefoesFinal };
+        estado.statsPublicado = { pontosAcumulados: deltaPontos, maestriaAcumulada: deltaMaestria, danoChefoes: deltaDanoChefoes };
         salvarEstadoSyncTelegram(estado);
 
         // NOVO: marca o sucesso da sincronização ANTES de salvar()/atualizar() -- a sincronização em
@@ -8789,6 +8844,64 @@ function aplicarLembretesSincronizados(lembretesFinalMapa) {
         porData[data].push({ id: item.id, texto: item.texto });
     }
     dados.lembretes = porData;
+}
+
+// --- Chefões: conteúdo (nome/maxHp/estado/dataSelado/respawnEm) por latest-wins simples, igual
+// --- recompensas/lembretes -- HP fica de fora de propósito (CAMPOS_CONTEUDO_CHEFAO), porque não é
+// --- "conteúdo editado", é um total que precisa SOMAR dano vindo de missões em aparelhos diferentes
+// --- (ver deltaDanoChefoes/danoChefoesFinal em executarSyncTelegram, mesmo mecanismo de
+// --- pontosAcumulados/maestriaAcumulada, chaveado por chefaoId). ---
+const CAMPOS_CONTEUDO_CHEFAO = ["nome", "maxHp", "estado", "dataSelado", "respawnEm"];
+function chefoesIguaisPorConteudo(a, b) { return CAMPOS_CONTEUDO_CHEFAO.every(c => JSON.stringify(a[c]) === JSON.stringify(b[c])); }
+
+// A SOMA do dano de dois aparelhos pode zerar o HP sem que NENHUM dos dois, individualmente, tenha
+// visto isso acontecer (cada um só aplicou uma PARTE do dano -- aplicarDanoChefao só sela quando a
+// PRÓPRIA conta dele bate em 0). Completa a transição AQUI, no CONTEÚDO que vai ser publicado -- se
+// isso fosse feito só ao aplicar em "dados" (local), o documento no Telegram continuaria dizendo
+// "ativo" pra sempre, e TODO aparelho que sincronizasse depois ia detectar a mesma transição de novo
+// e duplicar a conquista. Sem repetir o modal de boss derrotado (aviso pontual de quem desferiu o
+// golpe final, não um dado de sincronização). Simétrico pra reverter (HP>0 mas conteúdo ainda diz
+// "selado"). NUNCA re-soma pontosAcumulados aqui -- o dano em si já foi contabilizado separadamente,
+// no aparelho de origem.
+function completarTransicaoChefoes(chefoesContentFinal, danoChefoesFinal, agora) {
+    const out = {};
+    for (const [chave, chefao] of Object.entries(chefoesContentFinal)) {
+        if (chefao.removido) { out[chave] = chefao; continue; }
+        const hp = Math.max(0, Math.min(chefao.maxHp, chefao.maxHp - (danoChefoesFinal[chave] || 0)));
+        if (hp === 0 && chefao.estado === "ativo") {
+            out[chave] = { ...chefao, estado: "selado", dataSelado: new Date(agora).toISOString(), respawnEm: new Date(agora + DIAS_RESPAWN_CHEFAO * 24 * 60 * 60 * 1000).toISOString(), atualizadoEm: agora };
+            dados.historicoConquistas.unshift({ id: agora + "_chefao_" + chave, titulo: chefao.nome, tipo: "Chefão", dataConclusao: new Date(agora).toLocaleDateString(), passos: [] });
+        } else if (hp > 0 && chefao.estado === "selado") {
+            out[chave] = { ...chefao, estado: "ativo", dataSelado: null, respawnEm: null, atualizadoEm: agora };
+        } else {
+            out[chave] = chefao;
+        }
+    }
+    return out;
+}
+
+// Aplica de volta em dados.chefoes: conteúdo (já com a transição completada, acima) por merge
+// normal, HP SEMPRE recomputado a partir de danoChefoesFinal (nunca copiado do snapshot de
+// conteúdo, que não inclui hp).
+function aplicarChefoesSincronizados(chefoesContentFinalMapa, danoChefoesFinal) {
+    function comHp(base) {
+        const hp = Math.max(0, Math.min(base.maxHp, base.maxHp - (danoChefoesFinal[String(base.id)] || 0)));
+        return { ...base, hp };
+    }
+    const vistos = new Set();
+    const resultado = [];
+    for (const chefaoLocal of dados.chefoes) {
+        const chave = String(chefaoLocal.id);
+        vistos.add(chave);
+        const sincronizado = chefoesContentFinalMapa[chave];
+        if (!sincronizado || sincronizado.removido) continue;
+        resultado.push(comHp({ ...chefaoLocal, ...selecionarCampos(sincronizado, CAMPOS_CONTEUDO_CHEFAO) }));
+    }
+    for (const [chave, sincronizado] of Object.entries(chefoesContentFinalMapa)) {
+        if (vistos.has(chave) || sincronizado.removido) continue;
+        resultado.push(comHp({ id: sincronizado.id, ...selecionarCampos(sincronizado, CAMPOS_CONTEUDO_CHEFAO) }));
+    }
+    dados.chefoes = resultado;
 }
 
 // Posições de leitura: documento separado e leve (atualiza a cada virada de página -- subir o
