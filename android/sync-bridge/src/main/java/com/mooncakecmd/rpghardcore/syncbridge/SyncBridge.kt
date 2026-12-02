@@ -1,8 +1,10 @@
 package com.mooncakecmd.rpghardcore.syncbridge
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.util.Log
 import android.webkit.ConsoleMessage
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -82,12 +84,33 @@ class SyncBridge internal constructor(context: Context) {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
                 assetLoader.shouldInterceptRequest(request.url)
 
+            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                // Só pra diagnóstico (ver plano/conversa sobre o login travando): se isto nunca
+                // aparecer antes do timeout de página, loadUrl nem começou a navegar de verdade.
+                registrarDiagnostico("onPageStarted: $url")
+            }
+
             override fun onPageFinished(view: WebView, url: String?) {
+                registrarDiagnostico("onPageFinished: $url")
                 if (!pageReady.isCompleted) pageReady.complete(Unit)
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 registrarDiagnostico("Falha ao carregar ${request.url}: ${error.description}")
+            }
+
+            // Se o processo (separado) que roda o motor da WebView travar/morrer, NENHUM dos
+            // callbacks acima dispara -- sem isto, essa é a única forma de um timeout acontecer
+            // sem NENHUM diagnóstico (o cenário exato relatado: timeout limpo, zero detalhes).
+            // Retornar true evita que o app inteiro seja matado pelo sistema por não tratar o evento.
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                val motivo = "Processo da WebView encerrado (crash=${detail.didCrash()})"
+                registrarDiagnostico(motivo)
+                val erro = SyncBridgeException(motivo + diagnosticoSufixo())
+                if (!pageReady.isCompleted) pageReady.completeExceptionally(erro)
+                pending.values.forEach { it.completeExceptionally(erro) }
+                pending.clear()
+                return true
             }
         }
         webChromeClient = object : WebChromeClient() {
