@@ -410,7 +410,7 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
                     id = sincronizado.id,
                     descricao = sincronizado.descricao,
                     pontos = sincronizado.pontos,
-                    atributos = sincronizado.atributos,
+                    atributos = sincronizado.atributos.paraListaAtributos(),
                     categoria = sincronizado.categoria,
                     recorrenciaTipo = sincronizado.recorrencia.tipo,
                     diaSemana = sincronizado.recorrencia.diaSemana,
@@ -451,12 +451,17 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
         id = id,
         descricao = descricao,
         pontos = pontos,
-        atributos = atributos,
+        atributos = atributos.joinToString(","),
         categoria = categoria,
         recorrencia = RecorrenciaPayload(recorrenciaTipo, diaSemana),
         chefaoId = chefaoId,
         feitoEm = feitoEm.mapValues { (_, v) -> FeitoEmEntry(v.valor, v.atualizadoEm) }
     )
+
+    /** Mesmo parsing que o site faz de `item.atributos` (script.js:549) -- string separada por
+     * vírgula, nunca array; ver nota em ItemSyncPayload/ItemSyncResult (SyncModels.kt). */
+    private fun String.paraListaAtributos(): List<String> =
+        split(",").map { it.trim() }.filter { it.isNotEmpty() }
 
     private fun Chefao.paraSyncPayload() = ChefaoSyncPayload(
         id = id, nome = nome, hp = hp, maxHp = maxHp, estado = estado, dataSelado = dataSelado, respawnEm = respawnEm

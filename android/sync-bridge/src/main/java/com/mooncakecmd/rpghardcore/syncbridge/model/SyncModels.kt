@@ -25,13 +25,18 @@ data class FeitoEmEntry(val valor: Boolean, val atualizadoEm: Long)
 @Serializable
 data class RecorrenciaPayload(val tipo: String, val diaSemana: Int? = null)
 
-/** Forma que viaja pra sync-engine.js (categoriasLocais.itens) -- mesmos campos de itemParaSync. */
+/** Forma que viaja pra sync-engine.js (categoriasLocais.itens) -- mesmos campos de itemParaSync.
+ * `atributos` é STRING separada por vírgula (ex.: "Força,Inteligência"), NÃO array -- esse é o
+ * formato real de `item.atributos` no site (script.js:549: `item.atributos.split(',')`); sync-
+ * engine.js não transforma o campo, só repassa o que vier. A conversão pra `List<String>` (mais
+ * conveniente no Kotlin) acontece na fronteira, em GameRepository (paraSyncPayload/
+ * aplicarItensSincronizados), igual ao site faz localmente quando precisa de uma lista. */
 @Serializable
 data class ItemSyncPayload(
     val id: Long,
     val descricao: String,
     val pontos: Int,
-    val atributos: List<String> = emptyList(),
+    val atributos: String = "",
     val categoria: String,
     val recorrencia: RecorrenciaPayload,
     val chefaoId: Long? = null,
@@ -44,7 +49,7 @@ data class ItemSyncResult(
     val id: Long,
     val descricao: String,
     val pontos: Int,
-    val atributos: List<String> = emptyList(),
+    val atributos: String = "",
     val categoria: String,
     val recorrencia: RecorrenciaPayload,
     val chefaoId: Long? = null,
