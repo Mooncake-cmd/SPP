@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -17,7 +16,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -58,6 +56,7 @@ fun MissionsScreen(
     danoPrevistoHoje: Int,
     syncEmAndamento: Boolean,
     ultimoErroSync: String?,
+    conflitoVitalPendente: Boolean,
     onAlternarMissao: (Missao) -> Unit,
     onAdicionarMissao: (descricao: String, pontos: Int, atributos: List<String>, categoria: String, chefaoId: Long?) -> Unit,
     onAdicionarChefao: (nome: String, maxHp: Int) -> Unit,
@@ -74,11 +73,16 @@ fun MissionsScreen(
             TopAppBar(
                 title = { Text("RPG HARDCORE") },
                 actions = {
-                    if (syncEmAndamento) {
-                        CircularProgressIndicator(modifier = Modifier.padding(12.dp).height(20.dp), strokeWidth = 2.dp)
-                    } else {
-                        IconButton(onClick = onSincronizar) { Text("☁") }
+                    // Mesma prioridade/mesmos símbolos do indicador ☁ do site (atualizarIndicadorNuvemTelegram
+                    // em script.js): conflito > sincronizando > erro > sucesso. Tocar sempre dispara uma
+                    // sincronização -- o conflito em si já tem seu próprio dialog bloqueante em outro lugar.
+                    val iconeNuvem = when {
+                        conflitoVitalPendente -> "☁!"
+                        syncEmAndamento -> "☁↑"
+                        ultimoErroSync != null -> "☁!"
+                        else -> "☁✓"
                     }
+                    IconButton(onClick = onSincronizar, enabled = !syncEmAndamento) { Text(iconeNuvem) }
                     TextButton(onClick = onAbrirConquistas) { Text("🏆") }
                     TextButton(onClick = onAbrirLogin) { Text("Telegram") }
                     IconButton(onClick = onVerificarAtualizacao) { Text("⟳") }

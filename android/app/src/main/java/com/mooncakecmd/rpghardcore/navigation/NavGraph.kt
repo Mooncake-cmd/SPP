@@ -79,6 +79,7 @@ fun RpgNavHost(navController: NavHostController = rememberNavController()) {
                     danoPrevistoHoje = viewModel.calcularDanoPrevistoHoje(),
                     syncEmAndamento = syncEmAndamento,
                     ultimoErroSync = ultimoErroSync,
+                    conflitoVitalPendente = vitalConflict != null,
                     onAlternarMissao = viewModel::alternarMissao,
                     onAdicionarMissao = viewModel::adicionarMissao,
                     onAdicionarChefao = viewModel::adicionarChefao,

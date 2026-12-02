@@ -24,6 +24,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.mooncakecmd.rpghardcore.ui.missions.GameViewModel
@@ -79,7 +81,12 @@ fun TelegramLoginScreen(viewModel: GameViewModel, onVoltar: () -> Unit, onAbrirD
                 EtapaLogin.VERIFICANDO -> CircularProgressIndicator()
                 EtapaLogin.CREDENCIAIS -> {
                     Text("Crie api_id/api_hash em my.telegram.org (uma vez só).")
-                    OutlinedTextField(apiId, { apiId = it.filter(Char::isDigit) }, label = { Text("api_id") })
+                    OutlinedTextField(
+                        apiId,
+                        { apiId = it.filter(Char::isDigit) },
+                        label = { Text("api_id") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                    )
                     OutlinedTextField(
                         apiHash,
                         { apiHash = it },
@@ -98,7 +105,12 @@ fun TelegramLoginScreen(viewModel: GameViewModel, onVoltar: () -> Unit, onAbrirD
                     }) { Text("Continuar") }
                 }
                 EtapaLogin.TELEFONE -> {
-                    OutlinedTextField(telefone, { telefone = it }, label = { Text("Telefone (+55...)") })
+                    OutlinedTextField(
+                        telefone,
+                        { telefone = it },
+                        label = { Text("Telefone (+55...)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone)
+                    )
                     Button(onClick = {
                         scope.launch {
                             erro = null
@@ -111,7 +123,12 @@ fun TelegramLoginScreen(viewModel: GameViewModel, onVoltar: () -> Unit, onAbrirD
                     }) { Text("Enviar código") }
                 }
                 EtapaLogin.CODIGO -> {
-                    OutlinedTextField(codigo, { codigo = it }, label = { Text("Código recebido") })
+                    OutlinedTextField(
+                        codigo,
+                        { codigo = it.filter(Char::isDigit) },
+                        label = { Text("Código recebido") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                    )
                     Button(onClick = {
                         scope.launch {
                             erro = null
