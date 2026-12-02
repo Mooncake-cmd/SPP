@@ -38,7 +38,13 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
 private const val TAG = "SyncBridge"
-private const val HOST_URL = "https://appassets.androidx.webkit.net/assets/sync/host.html"
+// Domínio PRÓPRIO em vez do padrão da biblioteca (appassets.androidx.webkit.net) -- esse domínio
+// padrão causa `net::ERR_DNS_NO_MATCHING_SUPPORTED_ALPN` em pelo menos um aparelho/rede reais
+// (confirmado via tela de diagnóstico visual: a requisição não era interceptada localmente e
+// vazava pra uma resolução de DNS de verdade, que falhava). `.internal` é um TLD reservado que
+// nunca deveria resolver de verdade em nenhuma rede -- ver WebViewAssetLoader.Builder().setDomain().
+private const val DOMINIO_ASSETS = "appassets.rpghardcore.internal"
+private const val HOST_URL = "https://$DOMINIO_ASSETS/assets/sync/host.html"
 private const val TIMEOUT_PAGINA_MS = 15_000L
 private const val TIMEOUT_CHAMADA_MS = 20_000L
 private const val MAX_DIAGNOSTICOS = 10
@@ -73,6 +79,7 @@ class SyncBridge internal constructor(context: Context) {
     }
 
     private val assetLoader = WebViewAssetLoader.Builder()
+        .setDomain(DOMINIO_ASSETS)
         .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
         .build()
 

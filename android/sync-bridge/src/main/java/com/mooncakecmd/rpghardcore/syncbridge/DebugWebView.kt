@@ -17,7 +17,11 @@ import androidx.webkit.WebViewAssetLoader
  */
 @Suppress("SetJavaScriptEnabled")
 fun criarWebViewDeDiagnostico(context: Context): WebView {
+    // Mesmo domínio próprio usado em SyncBridge.kt -- ver comentário lá sobre o
+    // ERR_DNS_NO_MATCHING_SUPPORTED_ALPN causado pelo domínio padrão da biblioteca.
+    val dominio = "appassets.rpghardcore.internal"
     val assetLoader = WebViewAssetLoader.Builder()
+        .setDomain(dominio)
         .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
         .build()
     return WebView(context).apply {
@@ -27,6 +31,6 @@ fun criarWebViewDeDiagnostico(context: Context): WebView {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
                 assetLoader.shouldInterceptRequest(request.url)
         }
-        loadUrl("https://appassets.androidx.webkit.net/assets/sync/host.html")
+        loadUrl("https://$dominio/assets/sync/host.html")
     }
 }
