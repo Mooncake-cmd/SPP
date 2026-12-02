@@ -1,3 +1,7 @@
 <resources>
-    <color name="ic_launcher_background">#00000000</color>
+    <!-- Fundo SÓLIDO de propósito (não transparente): vários launchers Android (confirmado: One
+         UI da Samsung) não suportam bem um fundo de ícone adaptável totalmente transparente e caem
+         pra um preenchimento sólido preto "quebrado" em vez de mostrar o papel de parede. Um tom
+         escuro combinando com a capa vermelha da arte evita esse problema em qualquer launcher. -->
+    <color name="ic_launcher_background">#FF4B1111</color>
 </resources>
