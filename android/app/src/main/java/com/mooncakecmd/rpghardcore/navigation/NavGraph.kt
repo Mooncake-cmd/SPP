@@ -20,6 +20,7 @@ import androidx.navigation.compose.rememberNavController
 import com.mooncakecmd.rpghardcore.ui.achievements.AchievementsScreen
 import com.mooncakecmd.rpghardcore.ui.missions.GameViewModel
 import com.mooncakecmd.rpghardcore.ui.missions.MissionsScreen
+import com.mooncakecmd.rpghardcore.ui.status.BossDerrotadoDialog
 import com.mooncakecmd.rpghardcore.ui.status.GameOverDialog
 import com.mooncakecmd.rpghardcore.ui.sync.TelegramLoginScreen
 import com.mooncakecmd.rpghardcore.ui.sync.VitalConflictDialog
@@ -61,6 +62,7 @@ fun RpgNavHost(navController: NavHostController = rememberNavController()) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.rodarResetDiarioEGameOverUmaVez()
+                viewModel.verificarRespawnChefoes()
                 updateViewModel.verificarAtualizacao()
             }
         }
@@ -87,6 +89,8 @@ fun RpgNavHost(navController: NavHostController = rememberNavController()) {
                     onTrancarMissao = viewModel::trancarMissao,
                     onLimparAviso = viewModel::limparAviso,
                     onAdicionarChefao = viewModel::adicionarChefao,
+                    onEditarChefao = viewModel::editarChefao,
+                    onRemoverChefao = viewModel::removerChefao,
                     onSincronizar = viewModel::sincronizar,
                     onAbrirLogin = { navController.navigate(ROTA_LOGIN) },
                     onAbrirConquistas = { navController.navigate(ROTA_CONQUISTAS) },
@@ -128,5 +132,9 @@ fun RpgNavHost(navController: NavHostController = rememberNavController()) {
     }
     if (gameOver) {
         GameOverDialog(onReiniciar = viewModel::confirmarGameOver)
+    }
+    val chefaoDerrotado by viewModel.chefaoDerrotado.collectAsState()
+    chefaoDerrotado?.let { chefao ->
+        BossDerrotadoDialog(chefao = chefao, onContinuar = viewModel::limparChefaoDerrotado)
     }
 }

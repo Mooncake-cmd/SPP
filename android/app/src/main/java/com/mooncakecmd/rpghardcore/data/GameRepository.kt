@@ -115,6 +115,14 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
     val avisoOperacao: StateFlow<String?> = _avisoOperacao
     fun limparAviso() { _avisoOperacao.value = null }
 
+    /** Chefão que acabou de ser selado por uma ação direta do usuário (concluir uma missão
+     * vinculada) -- porta `mostrarModalBossDerrotado` do site. Só populado pelo call site de
+     * `aplicarDanoChefao` dentro de `alternarMissao`; nunca durante sincronização (lá o chefão é
+     * substituído por inteiro via `aplicarChefoesSincronizados`, sem passar por aqui). */
+    private val _chefaoDerrotado = MutableStateFlow<Chefao?>(null)
+    val chefaoDerrotado: StateFlow<Chefao?> = _chefaoDerrotado
+    fun limparChefaoDerrotado() { _chefaoDerrotado.value = null }
+
     fun missoesFlow(): Flow<List<Missao>> = missaoDao.observarTodas()
     fun chefoesFlow(): Flow<List<Chefao>> = chefaoDao.observarTodos()
     fun conquistasFlow(): Flow<List<Conquista>> = conquistaDao.observarTodas()
@@ -180,7 +188,7 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
             val pontosConcedidos = missao.ultimoValorConcedido ?: missao.pontos
             stats.pontosAcumulados = (stats.pontosAcumulados - pontosConcedidos).coerceAtLeast(0)
             aplicarDeltaMaestria(missao.atributos, -pontosConcedidos)
-            missao.chefaoId?.let { curarChefao(it, pontosConcedidos) }
+            missao.chefaoId?.let { reverterDanoChefao(it, pontosConcedidos) }
         }
         missaoDao.remover(id)
     }
@@ -201,6 +209,26 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
 
     suspend fun adicionarChefao(nome: String, maxHp: Int) {
         chefaoDao.upsert(Chefao(id = System.currentTimeMillis(), nome = nome, hp = maxHp, maxHp = maxHp))
+    }
+
+    /** Editar nome/HP máximo de um chefão existente. Se o novo `maxHp` for menor que o HP atual,
+     * o HP é recortado pro novo máximo (nunca deixar `hp > maxHp`); se o chefão estiver selado,
+     * `hp` continua 0 (não "cura" um chefão selado por editar o HP máximo dele). */
+    suspend fun editarChefao(id: Long, nome: String, maxHp: Int) {
+        val existente = chefaoDao.buscarPorId(id) ?: return
+        val novoHp = if (existente.estado == "selado") 0 else existente.hp.coerceAtMost(maxHp)
+        chefaoDao.upsert(existente.copy(nome = nome, maxHp = maxHp, hp = novoHp))
+    }
+
+    /** Excluir um chefão -- porta `removerChefao` do site: desvincula (`chefaoId=null`) todas as
+     * missões ligadas antes de remover, pra não deixar uma missão apontando pra um chefão
+     * inexistente. */
+    suspend fun removerChefao(id: Long) {
+        val vinculadas = missaoDao.listarTodas().filter { it.chefaoId == id }
+        if (vinculadas.isNotEmpty()) {
+            missaoDao.inserirTodas(vinculadas.map { it.copy(chefaoId = null) })
+        }
+        chefaoDao.remover(id)
     }
 
     /**
@@ -234,7 +262,7 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
             val pontosDevolver = missao.ultimoValorConcedido ?: missao.pontos
             val cura = maxOf(1, ceil(pontosDevolver / 2.0).toInt())
             stats.pontosAcumulados = (stats.pontosAcumulados - pontosDevolver).coerceAtLeast(0)
-            missao.chefaoId?.let { curarChefao(it, pontosDevolver) }
+            missao.chefaoId?.let { reverterDanoChefao(it, pontosDevolver) }
             val novoHp = vitalPrefs.hp - cura
             if (novoHp <= 0) {
                 vitalPrefs.hp = 0
@@ -451,21 +479,81 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
         }
     }
 
+    /**
+     * Aplica dano a um chefão ATIVO -- porta `aplicarDanoChefao` do site (script.js:655-671). Um
+     * chefão já selado está fora de combate e não recebe dano (checagem de estado -- antes desta
+     * fase, a versão Android não tinha essa checagem nem selava o chefão localmente, dependendo
+     * inteiramente de uma sincronização pra isso; corrigido aqui, ver plano Fase 7b). Ao zerar o
+     * HP: vira "selado", agenda respawn pra `DIAS_RESPAWN_CHEFAO_MS` à frente, e publica em
+     * `chefaoDerrotado` pra UI mostrar o modal de vitória (equivalente a `mostrarModalBossDerrotado`
+     * + o registro de conquista em `historicoConquistas`, que no Android só é gravado quando uma
+     * sincronização de verdade roda -- `novasConquistas` já cobre isso, ver `sincronizar()`).
+     */
     private suspend fun aplicarDanoChefao(chefaoId: Long, valor: Int) {
         val chefao = chefaoDao.buscarPorId(chefaoId) ?: return
-        chefaoDao.upsert(chefao.copy(hp = (chefao.hp - valor).coerceAtLeast(0)))
+        if (chefao.estado != "ativo") return
+        val novoHp = (chefao.hp - valor).coerceAtLeast(0)
+        if (novoHp == 0) {
+            val agora = java.time.Instant.now()
+            val atualizado = chefao.copy(
+                hp = 0, estado = "selado",
+                dataSelado = agora.toString(),
+                respawnEm = agora.plusMillis(DIAS_RESPAWN_CHEFAO_MS).toString()
+            )
+            chefaoDao.upsert(atualizado)
+            _chefaoDerrotado.value = atualizado
+        } else {
+            chefaoDao.upsert(chefao.copy(hp = novoHp))
+        }
     }
 
-    private suspend fun curarChefao(chefaoId: Long, valor: Int) {
+    /**
+     * Reverte o dano de uma missão desfeita/excluída -- porta `reverterDanoChefao` do site
+     * (script.js:673-682). Diferente de `aplicarDanoChefao`/`regenerarChefao`: age mesmo se o
+     * chefão estiver selado, porque desfazer a missão que o derrotou precisa poder desfazer a
+     * derrota também -- se isso trouxer HP de volta acima de 0, o chefão "ressuscita" (volta a
+     * ativo, cancela selamento/respawn agendado).
+     */
+    private suspend fun reverterDanoChefao(chefaoId: Long, valor: Int) {
         val chefao = chefaoDao.buscarPorId(chefaoId) ?: return
+        val estavaSelado = chefao.estado == "selado"
+        val novoHp = (chefao.hp + valor).coerceAtMost(chefao.maxHp)
+        chefaoDao.upsert(
+            if (estavaSelado && novoHp > 0) {
+                chefao.copy(hp = novoHp, estado = "ativo", dataSelado = null, respawnEm = null)
+            } else {
+                chefao.copy(hp = novoHp)
+            }
+        )
+    }
+
+    /** Regenera um chefão ATIVO quando uma missão ligada a ele não é cumprida até virar o dia --
+     * porta `regenerarChefao` do site (script.js:684-689). Um chefão já selado NÃO regenera por
+     * isso -- ele só volta pelo respawn de tempo (`verificarRespawnChefoes`). */
+    private suspend fun regenerarChefao(chefaoId: Long, valor: Int) {
+        val chefao = chefaoDao.buscarPorId(chefaoId) ?: return
+        if (chefao.estado != "ativo") return
         chefaoDao.upsert(chefao.copy(hp = (chefao.hp + valor).coerceAtMost(chefao.maxHp)))
     }
 
-    // reverterDanoChefao (desmarcar missão) e regenerarChefao (dia perdido no laço de resetDiario)
-    // são a mesma operação (curar, clamp em maxHp) -- nomes separados só pra espelhar as duas
-    // funções distintas do site, que fazem exatamente a mesma conta em dois call sites diferentes.
-    private suspend fun reverterDanoChefao(chefaoId: Long, valor: Int) = curarChefao(chefaoId, valor)
-    private suspend fun regenerarChefao(chefaoId: Long, valor: Int) = curarChefao(chefaoId, valor)
+    /** Varre chefões selados e restaura (HP cheio, volta a "ativo") qualquer um cujo prazo de
+     * respawn já passou -- porta `verificarRespawnChefoes` do site (script.js:699-712). Chamado a
+     * cada retomada em 1º plano (ver GameViewModel/NavGraph), junto de
+     * `rodarResetDiarioEGameOverUmaVez` -- sem `setInterval`/WorkManager dedicado: o app não fica
+     * necessariamente aberto o tempo todo como uma aba de navegador, então checar a cada retomada
+     * (granularidade de "o usuário abriu o app") já é suficiente. */
+    suspend fun verificarRespawnChefoes() = mutex.withLock {
+        val agora = java.time.Instant.now()
+        val chefoes = chefaoDao.listarTodos()
+        for (chefao in chefoes) {
+            val respawnEm = chefao.respawnEm ?: continue
+            if (chefao.estado != "selado") continue
+            val prazo = runCatching { java.time.Instant.parse(respawnEm) }.getOrNull() ?: continue
+            if (!agora.isBefore(prazo)) {
+                chefaoDao.upsert(chefao.copy(hp = chefao.maxHp, estado = "ativo", dataSelado = null, respawnEm = null))
+            }
+        }
+    }
 
     private suspend fun aplicarItensSincronizados(locaisAntes: List<Missao>, itensFinal: Map<String, com.mooncakecmd.rpghardcore.syncbridge.model.ItemSyncResult>) {
         val porId = locaisAntes.associateBy { it.id }

@@ -37,12 +37,14 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     val syncEmAndamento = repo.syncEmAndamento
     val ultimoErroSync = repo.ultimoErroSync
     val avisoOperacao = repo.avisoOperacao
+    val chefaoDerrotado = repo.chefaoDerrotado
 
     init {
         // Equivalente a rodarResetDiarioEGameOverUmaVez() chamado no carregamento do app (ver
         // inicializarAppComSrsItems no site) -- a chamada de retomada em 1º plano fica em
         // RpgNavHost (DisposableEffect(ON_RESUME)).
         viewModelScope.launch { repo.rodarResetDiarioEGameOverUmaVez() }
+        viewModelScope.launch { repo.verificarRespawnChefoes() }
     }
 
     fun calcularDanoPrevistoHoje(): Int = repo.calcularDanoPrevistoHoje(missoes.value)
@@ -77,6 +79,22 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
     fun adicionarChefao(nome: String, maxHp: Int) {
         viewModelScope.launch { repo.adicionarChefao(nome, maxHp) }
+    }
+
+    fun editarChefao(id: Long, nome: String, maxHp: Int) {
+        viewModelScope.launch { repo.editarChefao(id, nome, maxHp) }
+    }
+
+    fun removerChefao(id: Long) {
+        viewModelScope.launch { repo.removerChefao(id) }
+    }
+
+    fun limparChefaoDerrotado() = repo.limparChefaoDerrotado()
+
+    /** Checagem de respawn de chefões selados -- roda a cada retomada em 1º plano, independente da
+     * trava de "já rodou uma vez" de resetDiario/game over (ver RpgNavHost/ON_RESUME). */
+    fun verificarRespawnChefoes() {
+        viewModelScope.launch { repo.verificarRespawnChefoes() }
     }
 
     fun sincronizar() {

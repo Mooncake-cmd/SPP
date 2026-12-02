@@ -50,8 +50,20 @@ import com.mooncakecmd.rpghardcore.data.VitalSnapshot
 import com.mooncakecmd.rpghardcore.data.estaMissaoTravada
 import com.mooncakecmd.rpghardcore.data.formatarDataIsoPtBr
 import com.mooncakecmd.rpghardcore.ui.status.StatusSection
+import kotlinx.coroutines.delay
+import java.time.Instant
 
 private val NOMES_DIAS_SEMANA = listOf("Domingo", "Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado")
+
+/** `formatarTempoRestante` no site (script.js:714-721) -- "NNd NNh NNm", ex. "04d 22h 15m". */
+private fun formatarTempoRestante(ms: Long): String {
+    if (ms <= 0) return "00d 00h 00m"
+    val totalMinutos = ms / 60_000
+    val dias = totalMinutos / (60 * 24)
+    val horas = (totalMinutos % (60 * 24)) / 60
+    val minutos = totalMinutos % 60
+    return "%02dd %02dh %02dm".format(dias, horas, minutos)
+}
 
 /**
  * Status + lista de missões + seção de chefões, todos na MESMA tela (espelha `aba-rpg` no site,
@@ -74,6 +86,8 @@ fun MissionsScreen(
     onTrancarMissao: (id: Long, dias: Int) -> Unit,
     onLimparAviso: () -> Unit,
     onAdicionarChefao: (nome: String, maxHp: Int) -> Unit,
+    onEditarChefao: (id: Long, nome: String, maxHp: Int) -> Unit,
+    onRemoverChefao: (id: Long) -> Unit,
     onSincronizar: () -> Unit,
     onAbrirLogin: () -> Unit,
     onAbrirConquistas: () -> Unit,
@@ -84,6 +98,8 @@ fun MissionsScreen(
     var missaoEmEdicao by remember { mutableStateOf<Missao?>(null) }
     var missaoParaTrancar by remember { mutableStateOf<Missao?>(null) }
     var missaoParaExcluir by remember { mutableStateOf<Missao?>(null) }
+    var chefaoEmEdicao by remember { mutableStateOf<Chefao?>(null) }
+    var chefaoParaExcluir by remember { mutableStateOf<Chefao?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(avisoOperacao) {
@@ -164,7 +180,13 @@ fun MissionsScreen(
                         TextButton(onClick = { mostrarDialogoChefao = true }) { Text("+ Chefão") }
                     }
                 }
-                items(chefoes, key = { it.id }) { chefao -> LinhaChefao(chefao) }
+                items(chefoes, key = { it.id }) { chefao ->
+                    LinhaChefao(
+                        chefao = chefao,
+                        onEditar = { chefaoEmEdicao = it },
+                        onExcluir = { chefaoParaExcluir = it }
+                    )
+                }
             }
         }
     }
@@ -213,9 +235,32 @@ fun MissionsScreen(
         )
     }
     if (mostrarDialogoChefao) {
-        DialogoAdicionarChefao(
+        ChefaoFormDialog(
+            titulo = "Adicionar chefão",
+            confirmLabel = "Adicionar",
+            inicial = null,
             onConfirmar = { nome, maxHp -> onAdicionarChefao(nome, maxHp); mostrarDialogoChefao = false },
             onCancelar = { mostrarDialogoChefao = false }
+        )
+    }
+    chefaoEmEdicao?.let { chefao ->
+        ChefaoFormDialog(
+            titulo = "Editar chefão",
+            confirmLabel = "Salvar",
+            inicial = chefao,
+            onConfirmar = { nome, maxHp -> onEditarChefao(chefao.id, nome, maxHp); chefaoEmEdicao = null },
+            onCancelar = { chefaoEmEdicao = null }
+        )
+    }
+    chefaoParaExcluir?.let { chefao ->
+        AlertDialog(
+            onDismissRequest = { chefaoParaExcluir = null },
+            title = { Text("Excluir chefão?") },
+            text = { Text("\"${chefao.nome}\" será excluído e desvinculado de todas as missões ligadas a ele.") },
+            confirmButton = {
+                Button(onClick = { onRemoverChefao(chefao.id); chefaoParaExcluir = null }) { Text("Excluir") }
+            },
+            dismissButton = { TextButton(onClick = { chefaoParaExcluir = null }) { Text("Cancelar") } }
         )
     }
 }
@@ -267,12 +312,27 @@ private fun LinhaMissao(
 }
 
 @Composable
-private fun LinhaChefao(chefao: Chefao) {
+private fun LinhaChefao(chefao: Chefao, onEditar: (Chefao) -> Unit, onExcluir: (Chefao) -> Unit) {
+    // Recomputa o contador de respawn a cada minuto enquanto o chefão estiver selado -- mesma
+    // granularidade do `setInterval` do site é desnecessária aqui (não precisamos de segundo a
+    // segundo), já que o app não fica necessariamente aberto o tempo todo.
+    var agora by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(chefao.id, chefao.estado) {
+        while (chefao.estado == "selado") {
+            agora = System.currentTimeMillis()
+            delay(60_000)
+        }
+    }
+
     Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
         Column(modifier = Modifier.padding(12.dp)) {
-            Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                Text(chefao.nome, style = MaterialTheme.typography.titleSmall)
-                Text(if (chefao.estado == "selado") "☠️ Selado" else "${chefao.hp}/${chefao.maxHp} HP")
+            Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(chefao.nome, style = MaterialTheme.typography.titleSmall)
+                    Text(if (chefao.estado == "selado") "☠️ Selado" else "${chefao.hp}/${chefao.maxHp} HP")
+                }
+                IconButton(onClick = { onEditar(chefao) }) { Text("✏️") }
+                IconButton(onClick = { onExcluir(chefao) }) { Text("🗑️") }
             }
             if (chefao.estado == "ativo") {
                 LinearProgressIndicator(
@@ -280,7 +340,9 @@ private fun LinhaChefao(chefao: Chefao) {
                     modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
                 )
             } else if (chefao.respawnEm != null) {
-                Text("Respawn em: ${chefao.respawnEm}", style = MaterialTheme.typography.bodySmall)
+                val respawnMillis = runCatching { Instant.parse(chefao.respawnEm).toEpochMilli() }.getOrNull()
+                val texto = if (respawnMillis != null) "⛓️ Libertação em: ${formatarTempoRestante(respawnMillis - agora)}" else "⛓️ Em selamento"
+                Text(texto, style = MaterialTheme.typography.bodySmall)
             }
         }
     }
@@ -397,13 +459,19 @@ private fun DialogoTrancarMissao(onConfirmar: (dias: Int) -> Unit, onCancelar: (
 }
 
 @Composable
-private fun DialogoAdicionarChefao(onConfirmar: (nome: String, maxHp: Int) -> Unit, onCancelar: () -> Unit) {
-    var nome by rememberSaveable { mutableStateOf("") }
-    var hpTexto by rememberSaveable { mutableStateOf("100") }
+private fun ChefaoFormDialog(
+    titulo: String,
+    confirmLabel: String,
+    inicial: Chefao?,
+    onConfirmar: (nome: String, maxHp: Int) -> Unit,
+    onCancelar: () -> Unit
+) {
+    var nome by rememberSaveable { mutableStateOf(inicial?.nome ?: "") }
+    var hpTexto by rememberSaveable { mutableStateOf((inicial?.maxHp ?: 100).toString()) }
 
     AlertDialog(
         onDismissRequest = onCancelar,
-        title = { Text("Adicionar chefão") },
+        title = { Text(titulo) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(nome, { nome = it }, label = { Text("Nome") }, modifier = Modifier.fillMaxWidth())
@@ -411,7 +479,7 @@ private fun DialogoAdicionarChefao(onConfirmar: (nome: String, maxHp: Int) -> Un
             }
         },
         confirmButton = {
-            Button(enabled = nome.isNotBlank(), onClick = { onConfirmar(nome, hpTexto.toIntOrNull() ?: 100) }) { Text("Adicionar") }
+            Button(enabled = nome.isNotBlank(), onClick = { onConfirmar(nome, hpTexto.toIntOrNull() ?: 100) }) { Text(confirmLabel) }
         },
         dismissButton = { TextButton(onClick = onCancelar) { Text("Cancelar") } }
     )
