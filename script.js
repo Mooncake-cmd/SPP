@@ -8332,7 +8332,20 @@ function aplicarItensSincronizados(itensFinalMapa) {
         vistos.add(chave);
         const sincronizado = itensFinalMapa[chave];
         if (!sincronizado || sincronizado.removido) continue; // removido aqui ou em outro aparelho
-        resultado.push({ ...itemLocal, ...selecionarCampos(sincronizado, CAMPOS_CONTEUDO_ITEM_SYNC), feitoEm: sincronizado.feitoEm || {} });
+        // NOVO: antes, só feitoEm (o histórico) vinha do merge -- a própria caixinha marcada de HOJE
+        // (item.feito) continuava sempre com o valor local antigo, então marcar uma missão num
+        // aparelho não refletia na hora no outro (só feitoEm mudava, sem afetar o que a pessoa via na
+        // tela). registroHoje já é o resultado do merge por "quem mexeu mais recente" (ver
+        // calcularMudancasLocaisItens/mergerPorChaveMaisRecente em sync-engine.js), então confiar nele
+        // aqui é seguro -- mesma fonte de verdade que o ramo de item NOVO (abaixo) já usava.
+        const feitoEm = sincronizado.feitoEm || {};
+        const registroHoje = feitoEm[hojeISO()];
+        resultado.push({
+            ...itemLocal,
+            ...selecionarCampos(sincronizado, CAMPOS_CONTEUDO_ITEM_SYNC),
+            feitoEm,
+            feito: !!(registroHoje && registroHoje.valor === true)
+        });
     }
     for (const [chave, sincronizado] of Object.entries(itensFinalMapa)) {
         if (vistos.has(chave) || sincronizado.removido) continue;
