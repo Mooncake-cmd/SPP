@@ -7,6 +7,7 @@ import com.mooncakecmd.rpghardcore.data.Chefao
 import com.mooncakecmd.rpghardcore.data.Conquista
 import com.mooncakecmd.rpghardcore.data.GameRepository
 import com.mooncakecmd.rpghardcore.data.Missao
+import com.mooncakecmd.rpghardcore.data.Recompensa
 import com.mooncakecmd.rpghardcore.syncbridge.SyncBridgeHolder
 import com.mooncakecmd.rpghardcore.syncbridge.model.ConfirmarCodigoResult
 import com.mooncakecmd.rpghardcore.syncbridge.model.EnviarCodigoResult
@@ -31,6 +32,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         repo.chefoesFlow().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val conquistas: StateFlow<List<Conquista>> =
         repo.conquistasFlow().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val recompensas: StateFlow<List<Recompensa>> =
+        repo.recompensasFlow().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val vital = repo.vital
     val gameOver = repo.gameOver
     val vitalConflict = repo.vitalConflict
@@ -92,6 +95,22 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun limparChefaoDerrotado() = repo.limparChefaoDerrotado()
+
+    fun adicionarRecompensa(nome: String, custo: Int) {
+        viewModelScope.launch { repo.adicionarRecompensa(nome, custo) }
+    }
+
+    fun resgatarRecompensa(id: Long) {
+        viewModelScope.launch { repo.resgatarRecompensa(id) }
+    }
+
+    fun removerRecompensa(id: Long) {
+        viewModelScope.launch { repo.removerRecompensa(id) }
+    }
+
+    fun comprarPocao(custo: Int, cura: Int) {
+        viewModelScope.launch { repo.comprarPocao(custo, cura) }
+    }
 
     /** Checagem de respawn de chefões selados -- roda a cada retomada em 1º plano, independente da
      * trava de "já rodou uma vez" de resetDiario/game over (ver RpgNavHost/ON_RESUME). */

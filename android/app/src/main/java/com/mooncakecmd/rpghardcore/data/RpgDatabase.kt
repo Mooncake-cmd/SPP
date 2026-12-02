@@ -22,12 +22,20 @@ private val MIGRATION_2_3 = object : Migration(2, 3) {
     }
 }
 
-@Database(entities = [Missao::class, Chefao::class, Conquista::class], version = 3, exportSchema = false)
+// v3 -> v4 (Fase 7e): tabela nova `recompensas` (Loja de Recompensas customizadas).
+private val MIGRATION_3_4 = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS `recompensas` (`id` INTEGER NOT NULL, `nome` TEXT NOT NULL, `custo` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+    }
+}
+
+@Database(entities = [Missao::class, Chefao::class, Conquista::class, Recompensa::class], version = 4, exportSchema = false)
 @TypeConverters(Converters::class)
 abstract class RpgDatabase : RoomDatabase() {
     abstract fun missaoDao(): MissaoDao
     abstract fun chefaoDao(): ChefaoDao
     abstract fun conquistaDao(): ConquistaDao
+    abstract fun recompensaDao(): RecompensaDao
 
     companion object {
         @Volatile private var instance: RpgDatabase? = null
@@ -35,7 +43,7 @@ abstract class RpgDatabase : RoomDatabase() {
         fun get(context: Context): RpgDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(context.applicationContext, RpgDatabase::class.java, "rpg_hardcore.db")
-                    .addMigrations(MIGRATION_2_3)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { instance = it }

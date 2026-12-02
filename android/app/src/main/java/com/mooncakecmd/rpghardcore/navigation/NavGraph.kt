@@ -44,6 +44,7 @@ fun RpgNavHost(navController: NavHostController = rememberNavController()) {
     val missoes by viewModel.missoes.collectAsState()
     val chefoes by viewModel.chefoes.collectAsState()
     val conquistas by viewModel.conquistas.collectAsState()
+    val recompensas by viewModel.recompensas.collectAsState()
     val vital by viewModel.vital.collectAsState()
     val gameOver by viewModel.gameOver.collectAsState()
     val pontosAcumulados by viewModel.pontosAcumulados.collectAsState()
@@ -95,6 +96,11 @@ fun RpgNavHost(navController: NavHostController = rememberNavController()) {
                     onAdicionarChefao = viewModel::adicionarChefao,
                     onEditarChefao = viewModel::editarChefao,
                     onRemoverChefao = viewModel::removerChefao,
+                    recompensas = recompensas,
+                    onAdicionarRecompensa = viewModel::adicionarRecompensa,
+                    onResgatarRecompensa = viewModel::resgatarRecompensa,
+                    onRemoverRecompensa = viewModel::removerRecompensa,
+                    onComprarPocao = viewModel::comprarPocao,
                     onSincronizar = viewModel::sincronizar,
                     onAbrirLogin = { navController.navigate(ROTA_LOGIN) },
                     onAbrirConquistas = { navController.navigate(ROTA_CONQUISTAS) },

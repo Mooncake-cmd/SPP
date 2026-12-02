@@ -53,6 +53,27 @@ interface ChefaoDao {
 }
 
 @Dao
+interface RecompensaDao {
+    @Query("SELECT * FROM recompensas ORDER BY id DESC")
+    fun observarTodas(): Flow<List<Recompensa>>
+
+    @Query("SELECT * FROM recompensas")
+    suspend fun listarTodas(): List<Recompensa>
+
+    @Query("SELECT * FROM recompensas WHERE id = :id")
+    suspend fun buscarPorId(id: Long): Recompensa?
+
+    @Upsert
+    suspend fun upsert(recompensa: Recompensa)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun inserirTodas(recompensas: List<Recompensa>)
+
+    @Query("DELETE FROM recompensas WHERE id = :id")
+    suspend fun remover(id: Long)
+}
+
+@Dao
 interface ConquistaDao {
     @Query("SELECT * FROM conquistas")
     suspend fun listarTodas(): List<Conquista>

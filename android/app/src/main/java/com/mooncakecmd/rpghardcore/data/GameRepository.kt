@@ -8,6 +8,8 @@ import com.mooncakecmd.rpghardcore.syncbridge.model.ChefaoSyncPayload
 import com.mooncakecmd.rpghardcore.syncbridge.model.FeitoEmEntry
 import com.mooncakecmd.rpghardcore.syncbridge.model.HistoricoDiarioEntrySync
 import com.mooncakecmd.rpghardcore.syncbridge.model.ItemSyncPayload
+import com.mooncakecmd.rpghardcore.syncbridge.model.RecompensaSyncPayload
+import com.mooncakecmd.rpghardcore.syncbridge.model.RecompensaSyncResult
 import com.mooncakecmd.rpghardcore.syncbridge.model.RecorrenciaPayload
 import com.mooncakecmd.rpghardcore.syncbridge.model.StatsOwnPayload
 import com.mooncakecmd.rpghardcore.syncbridge.model.SyncProgressoRequest
@@ -106,6 +108,7 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
     private val missaoDao = db.missaoDao()
     private val chefaoDao = db.chefaoDao()
     private val conquistaDao = db.conquistaDao()
+    private val recompensaDao = db.recompensaDao()
     private val stats = StatsPrefs(context)
     private val vitalPrefs = VitalPrefs(context)
     private val json = Json { ignoreUnknownKeys = true }
@@ -156,6 +159,7 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
     fun missoesFlow(): Flow<List<Missao>> = missaoDao.observarTodas()
     fun chefoesFlow(): Flow<List<Chefao>> = chefaoDao.observarTodos()
     fun conquistasFlow(): Flow<List<Conquista>> = conquistaDao.observarTodas()
+    fun recompensasFlow(): Flow<List<Recompensa>> = recompensaDao.observarTodas()
 
     /** `calcularDanoPrevistoHoje` no site -- soma agregada, não por missão; chamado pela UI com a
      * lista já coletada do `missoesFlow()`, sem round-trip extra ao banco. */
@@ -260,6 +264,49 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
             missaoDao.inserirTodas(vinculadas.map { it.copy(chefaoId = null) })
         }
         chefaoDao.remover(id)
+    }
+
+    /** `adicionarRecompensa` no site (script.js:511-516). */
+    suspend fun adicionarRecompensa(nome: String, custo: Int) {
+        recompensaDao.upsert(Recompensa(id = System.currentTimeMillis(), nome = nome, custo = custo))
+    }
+
+    /** Resgatar uma recompensa customizada -- porta `comprarRecompensa` do site (script.js:519-520):
+     * debita o custo em XP se houver saldo suficiente; o resgate em si não tem nenhum efeito
+     * automático além de debitar XP (o usuário se recompensa por fora) -- `_avisoOperacao` cobre os
+     * dois `alert()` do site (sucesso e "pontos insuficientes"). */
+    suspend fun resgatarRecompensa(id: Long) = mutex.withLock {
+        val recompensa = recompensaDao.buscarPorId(id) ?: return@withLock
+        if (stats.pontosAcumulados < recompensa.custo) {
+            _avisoOperacao.value = "Pontos insuficientes!"
+            return@withLock
+        }
+        stats.pontosAcumulados = (stats.pontosAcumulados - recompensa.custo).coerceAtLeast(0)
+        atualizarPontosSnapshot()
+        _avisoOperacao.value = "🎉 Resgatado: ${recompensa.nome}!"
+    }
+
+    /** `removerRecompensa` no site (script.js:522). */
+    suspend fun removerRecompensa(id: Long) {
+        recompensaDao.remover(id)
+    }
+
+    /** Enfermaria -- porta `comprarPocao` do site (script.js:500-508): bloqueia se o HP já estiver
+     * cheio ou se faltar XP; nunca cura acima de `maxHp`. */
+    suspend fun comprarPocao(custo: Int, cura: Int) = mutex.withLock {
+        if (vitalPrefs.hp >= vitalPrefs.maxHp) {
+            _avisoOperacao.value = "Sua vida já está cheia!"
+            return@withLock
+        }
+        if (stats.pontosAcumulados < custo) {
+            _avisoOperacao.value = "Você precisa de $custo XP."
+            return@withLock
+        }
+        stats.pontosAcumulados = (stats.pontosAcumulados - custo).coerceAtLeast(0)
+        atualizarPontosSnapshot()
+        vitalPrefs.hp = (vitalPrefs.hp + cura).coerceAtMost(vitalPrefs.maxHp)
+        atualizarVitalSnapshot()
+        _avisoOperacao.value = "Vida recuperada! (+$cura HP) 💊"
     }
 
     /**
@@ -420,17 +467,20 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
         try {
             val missoesLocais = missaoDao.listarTodas()
             val chefoesLocais = chefaoDao.listarTodos()
+            val recompensasLocais = recompensaDao.listarTodas()
 
             val payload = CategoriasLocaisPayload(
                 itens = missoesLocais.map { it.paraSyncPayload() },
                 statsOwn = StatsOwnPayload(stats.pontosAcumulados, stats.maestriaAcumulada),
                 chefoes = chefoesLocais.map { it.paraSyncPayload() },
-                vital = vitalPrefs.paraSyncPayload()
+                vital = vitalPrefs.paraSyncPayload(),
+                recompensas = recompensasLocais.map { it.paraSyncPayload() }
             )
             val resultado = syncBridge.sincronizarProgresso(SyncProgressoRequest(payload, DIAS_RESPAWN_CHEFAO_MS))
 
             aplicarItensSincronizados(missoesLocais, resultado.itensFinal)
             aplicarChefoesSincronizados(resultado.chefoesContentFinal, resultado.danoChefoesFinal)
+            aplicarRecompensasSincronizadas(resultado.recompensasFinal)
             stats.pontosAcumulados = resultado.pontosFinal
             stats.maestriaAcumulada = resultado.maestriaFinal
             atualizarPontosSnapshot()
@@ -656,6 +706,18 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
             )
         }
     }
+
+    private suspend fun aplicarRecompensasSincronizadas(recompensasFinal: Map<String, RecompensaSyncResult>) {
+        for ((_, sincronizado) in recompensasFinal) {
+            if (sincronizado.removido) {
+                recompensaDao.remover(sincronizado.id)
+            } else {
+                recompensaDao.upsert(Recompensa(id = sincronizado.id, nome = sincronizado.nome, custo = sincronizado.custo))
+            }
+        }
+    }
+
+    private fun Recompensa.paraSyncPayload() = RecompensaSyncPayload(id = id, nome = nome, custo = custo)
 
     private fun Missao.paraSyncPayload() = ItemSyncPayload(
         id = id,

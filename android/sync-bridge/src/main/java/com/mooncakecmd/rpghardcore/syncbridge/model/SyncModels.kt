@@ -95,6 +95,15 @@ data class ConquistaSync(
 @Serializable
 data class StatsOwnPayload(val pontosAcumulados: Long, val maestriaAcumulada: Map<String, Long> = emptyMap())
 
+/** categoriasLocais.recompensas -- mesmos campos de `iguaisConteudoRecompensa` em sync-engine.js
+ * (nome/custo). */
+@Serializable
+data class RecompensaSyncPayload(val id: Long, val nome: String, val custo: Int)
+
+/** recompensasFinal[chave]. */
+@Serializable
+data class RecompensaSyncResult(val id: Long, val nome: String, val custo: Int, val removido: Boolean = false)
+
 /** Uma entrada do histórico de 30 dias -- mesmos campos/ordem de VitalPrefs.HistoricoDiarioEntry
  * (:app), repetido aqui porque :sync-bridge não depende de :app. */
 @Serializable
@@ -120,7 +129,8 @@ data class CategoriasLocaisPayload(
     val itens: List<ItemSyncPayload>,
     val statsOwn: StatsOwnPayload,
     val chefoes: List<ChefaoSyncPayload>,
-    val vital: VitalPayload
+    val vital: VitalPayload,
+    val recompensas: List<RecompensaSyncPayload> = emptyList()
 )
 
 @Serializable
@@ -142,7 +152,8 @@ data class SyncProgressoResult(
      * nunca durante um conflito pendente/recém-detectado (mesma regra de
      * executarSyncTelegram/vitalSeguroParaAplicar no site). */
     val vitalFinal: JsonElement? = null,
-    val vitalSeguroParaAplicar: Boolean = false
+    val vitalSeguroParaAplicar: Boolean = false,
+    val recompensasFinal: Map<String, RecompensaSyncResult> = emptyMap()
 )
 
 @Serializable

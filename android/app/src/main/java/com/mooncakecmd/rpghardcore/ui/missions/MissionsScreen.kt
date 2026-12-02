@@ -46,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.mooncakecmd.rpghardcore.data.Chefao
 import com.mooncakecmd.rpghardcore.data.Missao
+import com.mooncakecmd.rpghardcore.data.Recompensa
 import com.mooncakecmd.rpghardcore.data.VitalSnapshot
 import com.mooncakecmd.rpghardcore.data.calcularNivel
 import com.mooncakecmd.rpghardcore.data.estaMissaoTravada
@@ -92,6 +93,11 @@ fun MissionsScreen(
     onAdicionarChefao: (nome: String, maxHp: Int) -> Unit,
     onEditarChefao: (id: Long, nome: String, maxHp: Int) -> Unit,
     onRemoverChefao: (id: Long) -> Unit,
+    recompensas: List<Recompensa>,
+    onAdicionarRecompensa: (nome: String, custo: Int) -> Unit,
+    onResgatarRecompensa: (id: Long) -> Unit,
+    onRemoverRecompensa: (id: Long) -> Unit,
+    onComprarPocao: (custo: Int, cura: Int) -> Unit,
     onSincronizar: () -> Unit,
     onAbrirLogin: () -> Unit,
     onAbrirConquistas: () -> Unit,
@@ -104,6 +110,8 @@ fun MissionsScreen(
     var missaoParaExcluir by remember { mutableStateOf<Missao?>(null) }
     var chefaoEmEdicao by remember { mutableStateOf<Chefao?>(null) }
     var chefaoParaExcluir by remember { mutableStateOf<Chefao?>(null) }
+    var mostrarDialogoRecompensa by rememberSaveable { mutableStateOf(false) }
+    var recompensaParaExcluir by remember { mutableStateOf<Recompensa?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(avisoOperacao) {
@@ -209,6 +217,26 @@ fun MissionsScreen(
                         onExcluir = { chefaoParaExcluir = it }
                     )
                 }
+                item { HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp)) }
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        SecaoTitulo("🛍️ Loja de Recompensas")
+                        TextButton(onClick = { mostrarDialogoRecompensa = true }) { Text("+ Recompensa") }
+                    }
+                }
+                items(recompensas, key = { it.id }) { recompensa ->
+                    LinhaRecompensa(
+                        recompensa = recompensa,
+                        podeResgatar = pontosAcumulados >= recompensa.custo,
+                        onResgatar = { onResgatarRecompensa(recompensa.id) },
+                        onExcluir = { recompensaParaExcluir = recompensa }
+                    )
+                }
+                item { SecaoTitulo("🏥 Enfermaria (Poções)") }
+                item { SecaoPocoes(onComprarPocao = onComprarPocao) }
             }
         }
     }
@@ -286,6 +314,23 @@ fun MissionsScreen(
                 Button(onClick = { onRemoverChefao(chefao.id); chefaoParaExcluir = null }) { Text("Excluir") }
             },
             dismissButton = { TextButton(onClick = { chefaoParaExcluir = null }) { Text("Cancelar") } }
+        )
+    }
+    if (mostrarDialogoRecompensa) {
+        DialogoAdicionarRecompensa(
+            onConfirmar = { nome, custo -> onAdicionarRecompensa(nome, custo); mostrarDialogoRecompensa = false },
+            onCancelar = { mostrarDialogoRecompensa = false }
+        )
+    }
+    recompensaParaExcluir?.let { recompensa ->
+        AlertDialog(
+            onDismissRequest = { recompensaParaExcluir = null },
+            title = { Text("Remover recompensa?") },
+            text = { Text("\"${recompensa.nome}\" será removida da loja.") },
+            confirmButton = {
+                Button(onClick = { onRemoverRecompensa(recompensa.id); recompensaParaExcluir = null }) { Text("Remover") }
+            },
+            dismissButton = { TextButton(onClick = { recompensaParaExcluir = null }) { Text("Cancelar") } }
         )
     }
 }
@@ -508,4 +553,62 @@ private fun ChefaoFormDialog(
         },
         dismissButton = { TextButton(onClick = onCancelar) { Text("Cancelar") } }
     )
+}
+
+@Composable
+private fun LinhaRecompensa(recompensa: Recompensa, podeResgatar: Boolean, onResgatar: () -> Unit, onExcluir: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(recompensa.nome)
+            Text("${recompensa.custo} XP", style = MaterialTheme.typography.bodySmall)
+        }
+        TextButton(onClick = onResgatar, enabled = podeResgatar) { Text("Resgatar") }
+        IconButton(onClick = onExcluir) { Text("🗑️") }
+    }
+}
+
+@Composable
+private fun DialogoAdicionarRecompensa(onConfirmar: (nome: String, custo: Int) -> Unit, onCancelar: () -> Unit) {
+    var nome by rememberSaveable { mutableStateOf("") }
+    var custoTexto by rememberSaveable { mutableStateOf("100") }
+
+    AlertDialog(
+        onDismissRequest = onCancelar,
+        title = { Text("Adicionar recompensa") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(nome, { nome = it }, label = { Text("Recompensa (ex: Episódio Série)") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(custoTexto, { custoTexto = it.filter(Char::isDigit) }, label = { Text("Custo (XP)") }, modifier = Modifier.fillMaxWidth())
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = nome.isNotBlank() && custoTexto.toIntOrNull() != null,
+                onClick = { onConfirmar(nome, custoTexto.toIntOrNull() ?: 0) }
+            ) { Text("Adicionar") }
+        },
+        dismissButton = { TextButton(onClick = onCancelar) { Text("Cancelar") } }
+    )
+}
+
+@Composable
+private fun SecaoPocoes(onComprarPocao: (custo: Int, cura: Int) -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        BotaoPocao("🍷 Poção Pequena", custo = 100, cura = 10, onComprarPocao = onComprarPocao)
+        BotaoPocao("🧪 Poção Média", custo = 500, cura = 50, onComprarPocao = onComprarPocao)
+        BotaoPocao("⚗️ Poção Grande", custo = 900, cura = 90, onComprarPocao = onComprarPocao)
+    }
+}
+
+@Composable
+private fun BotaoPocao(titulo: String, custo: Int, cura: Int, onComprarPocao: (custo: Int, cura: Int) -> Unit) {
+    Button(onClick = { onComprarPocao(custo, cura) }, modifier = Modifier.fillMaxWidth()) {
+        Text("$titulo — Cura $cura HP ($custo XP)")
+    }
 }
