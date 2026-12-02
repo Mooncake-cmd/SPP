@@ -40,5 +40,18 @@ data class Missao(
      * -- usados só pra desmarcar uma missão reverter EXATAMENTE o que a última marcação concedeu,
      * mesmo princípio de ultimoValorConcedido/diasAntesDoUltimoCompleto em alternarItem (script.js). */
     val ultimoValorConcedido: Int? = null,
-    val diasAntesDoUltimoCompleto: Int? = null
+    val diasAntesDoUltimoCompleto: Int? = null,
+    /** "Trancar" uma missão por N dias (data ISO até quando fica travada). Local-only -- confirmado
+     * por leitura direta de sync-engine.js que `CAMPOS_CONTEUDO_ITEM_SYNC` NÃO inclui `travadaAte`,
+     * ou seja, é por-dispositivo, igual ao site (`item.travadaAte`, script.js). Enquanto travada,
+     * editar/excluir ficam bloqueados; concluir/desconcluir continua livre de propósito. */
+    val travadaAte: String? = null
 )
+
+/** `estaMissaoTravada` no site -- comparação pura contra a data de hoje, sem job nenhum (destrava
+ * sozinha quando a data passa). Usada tanto pelo repositório (bloquear editar/excluir/trancar)
+ * quanto pela UI (mostrar badge/desabilitar botões). */
+fun estaMissaoTravada(missao: Missao): Boolean {
+    val travadaAte = missao.travadaAte ?: return false
+    return travadaAte >= java.time.LocalDate.now().toString()
+}

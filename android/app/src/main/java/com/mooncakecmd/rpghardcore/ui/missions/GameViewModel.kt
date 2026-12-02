@@ -36,6 +36,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     val vitalConflict = repo.vitalConflict
     val syncEmAndamento = repo.syncEmAndamento
     val ultimoErroSync = repo.ultimoErroSync
+    val avisoOperacao = repo.avisoOperacao
 
     init {
         // Equivalente a rodarResetDiarioEGameOverUmaVez() chamado no carregamento do app (ver
@@ -46,9 +47,29 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
     fun calcularDanoPrevistoHoje(): Int = repo.calcularDanoPrevistoHoje(missoes.value)
 
-    fun adicionarMissao(descricao: String, pontos: Int, atributos: List<String>, categoria: String, chefaoId: Long?) {
-        viewModelScope.launch { repo.adicionarMissao(descricao, pontos, atributos, categoria, chefaoId) }
+    fun adicionarMissao(
+        descricao: String, pontos: Int, atributos: List<String>, categoria: String,
+        recorrenciaTipo: String, diaSemana: Int?, chefaoId: Long?
+    ) {
+        viewModelScope.launch { repo.adicionarMissao(descricao, pontos, atributos, categoria, recorrenciaTipo, diaSemana, chefaoId) }
     }
+
+    fun editarMissao(
+        id: Long, descricao: String, pontos: Int, atributos: List<String>, categoria: String,
+        recorrenciaTipo: String, diaSemana: Int?, chefaoId: Long?
+    ) {
+        viewModelScope.launch { repo.editarMissao(id, descricao, pontos, atributos, categoria, recorrenciaTipo, diaSemana, chefaoId) }
+    }
+
+    fun removerMissao(id: Long) {
+        viewModelScope.launch { repo.removerMissao(id) }
+    }
+
+    fun trancarMissao(id: Long, dias: Int) {
+        viewModelScope.launch { repo.trancarMissao(id, dias) }
+    }
+
+    fun limparAviso() = repo.limparAviso()
 
     fun alternarMissao(missao: Missao) {
         viewModelScope.launch { repo.alternarMissao(missao) }

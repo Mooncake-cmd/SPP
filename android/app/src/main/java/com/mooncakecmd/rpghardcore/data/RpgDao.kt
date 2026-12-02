@@ -15,6 +15,9 @@ interface MissaoDao {
     @Query("SELECT * FROM missoes")
     suspend fun listarTodas(): List<Missao>
 
+    @Query("SELECT * FROM missoes WHERE id = :id")
+    suspend fun buscarPorId(id: Long): Missao?
+
     @Upsert
     suspend fun upsert(missao: Missao)
 

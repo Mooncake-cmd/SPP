@@ -28,21 +28,30 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.mooncakecmd.rpghardcore.data.Chefao
 import com.mooncakecmd.rpghardcore.data.Missao
 import com.mooncakecmd.rpghardcore.data.VitalSnapshot
+import com.mooncakecmd.rpghardcore.data.estaMissaoTravada
+import com.mooncakecmd.rpghardcore.data.formatarDataIsoPtBr
 import com.mooncakecmd.rpghardcore.ui.status.StatusSection
+
+private val NOMES_DIAS_SEMANA = listOf("Domingo", "Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado")
 
 /**
  * Status + lista de missões + seção de chefões, todos na MESMA tela (espelha `aba-rpg` no site,
@@ -56,9 +65,14 @@ fun MissionsScreen(
     danoPrevistoHoje: Int,
     syncEmAndamento: Boolean,
     ultimoErroSync: String?,
+    avisoOperacao: String?,
     conflitoVitalPendente: Boolean,
     onAlternarMissao: (Missao) -> Unit,
-    onAdicionarMissao: (descricao: String, pontos: Int, atributos: List<String>, categoria: String, chefaoId: Long?) -> Unit,
+    onAdicionarMissao: (descricao: String, pontos: Int, atributos: List<String>, categoria: String, recorrenciaTipo: String, diaSemana: Int?, chefaoId: Long?) -> Unit,
+    onEditarMissao: (id: Long, descricao: String, pontos: Int, atributos: List<String>, categoria: String, recorrenciaTipo: String, diaSemana: Int?, chefaoId: Long?) -> Unit,
+    onRemoverMissao: (id: Long) -> Unit,
+    onTrancarMissao: (id: Long, dias: Int) -> Unit,
+    onLimparAviso: () -> Unit,
     onAdicionarChefao: (nome: String, maxHp: Int) -> Unit,
     onSincronizar: () -> Unit,
     onAbrirLogin: () -> Unit,
@@ -67,8 +81,20 @@ fun MissionsScreen(
 ) {
     var mostrarDialogoMissao by rememberSaveable { mutableStateOf(false) }
     var mostrarDialogoChefao by rememberSaveable { mutableStateOf(false) }
+    var missaoEmEdicao by remember { mutableStateOf<Missao?>(null) }
+    var missaoParaTrancar by remember { mutableStateOf<Missao?>(null) }
+    var missaoParaExcluir by remember { mutableStateOf<Missao?>(null) }
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(avisoOperacao) {
+        if (avisoOperacao != null) {
+            snackbarHostState.showSnackbar(avisoOperacao)
+            onLimparAviso()
+        }
+    }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) { Snackbar(it) } },
         topBar = {
             TopAppBar(
                 title = { Text("RPG HARDCORE") },
@@ -118,7 +144,14 @@ fun MissionsScreen(
                         )
                     }
                     items(missoesDaCategoria, key = { it.id }) { missao ->
-                        LinhaMissao(missao, chefoes.find { it.id == missao.chefaoId }, onAlternarMissao)
+                        LinhaMissao(
+                            missao = missao,
+                            chefaoVinculado = chefoes.find { it.id == missao.chefaoId },
+                            onAlternar = onAlternarMissao,
+                            onEditar = { missaoEmEdicao = it },
+                            onTrancar = { missaoParaTrancar = it },
+                            onExcluir = { missaoParaExcluir = it }
+                        )
                     }
                 }
                 item { HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp)) }
@@ -137,13 +170,46 @@ fun MissionsScreen(
     }
 
     if (mostrarDialogoMissao) {
-        DialogoAdicionarMissao(
-            chefoesAtivos = chefoes.filter { it.estado == "ativo" },
-            onConfirmar = { descricao, pontos, atributos, categoria, chefaoId ->
-                onAdicionarMissao(descricao, pontos, atributos, categoria, chefaoId)
+        MissaoFormDialog(
+            titulo = "Adicionar missão",
+            confirmLabel = "Adicionar",
+            chefoesSelecionaveis = chefoes.filter { it.estado == "ativo" },
+            inicial = null,
+            onConfirmar = { descricao, pontos, atributos, categoria, recorrenciaTipo, diaSemana, chefaoId ->
+                onAdicionarMissao(descricao, pontos, atributos, categoria, recorrenciaTipo, diaSemana, chefaoId)
                 mostrarDialogoMissao = false
             },
             onCancelar = { mostrarDialogoMissao = false }
+        )
+    }
+    missaoEmEdicao?.let { missao ->
+        MissaoFormDialog(
+            titulo = "Editar missão",
+            confirmLabel = "Salvar",
+            chefoesSelecionaveis = chefoes,
+            inicial = missao,
+            onConfirmar = { descricao, pontos, atributos, categoria, recorrenciaTipo, diaSemana, chefaoId ->
+                onEditarMissao(missao.id, descricao, pontos, atributos, categoria, recorrenciaTipo, diaSemana, chefaoId)
+                missaoEmEdicao = null
+            },
+            onCancelar = { missaoEmEdicao = null }
+        )
+    }
+    missaoParaTrancar?.let { missao ->
+        DialogoTrancarMissao(
+            onConfirmar = { dias -> onTrancarMissao(missao.id, dias); missaoParaTrancar = null },
+            onCancelar = { missaoParaTrancar = null }
+        )
+    }
+    missaoParaExcluir?.let { missao ->
+        AlertDialog(
+            onDismissRequest = { missaoParaExcluir = null },
+            title = { Text("Excluir missão?") },
+            text = { Text("\"${missao.descricao}\" será excluída permanentemente.") },
+            confirmButton = {
+                Button(onClick = { onRemoverMissao(missao.id); missaoParaExcluir = null }) { Text("Excluir") }
+            },
+            dismissButton = { TextButton(onClick = { missaoParaExcluir = null }) { Text("Cancelar") } }
         )
     }
     if (mostrarDialogoChefao) {
@@ -160,16 +226,42 @@ private fun SecaoTitulo(texto: String) {
 }
 
 @Composable
-private fun LinhaMissao(missao: Missao, chefaoVinculado: Chefao?, onAlternar: (Missao) -> Unit) {
+private fun LinhaMissao(
+    missao: Missao,
+    chefaoVinculado: Chefao?,
+    onAlternar: (Missao) -> Unit,
+    onEditar: (Missao) -> Unit,
+    onTrancar: (Missao) -> Unit,
+    onExcluir: (Missao) -> Unit
+) {
+    val travada = estaMissaoTravada(missao)
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
-        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+        verticalAlignment = Alignment.CenterVertically
     ) {
         Checkbox(checked = missao.feitoHoje, onCheckedChange = { onAlternar(missao) })
         Column(modifier = Modifier.weight(1f)) {
             Text(missao.descricao)
             val sufixoChefao = if (chefaoVinculado != null) " · vs ${chefaoVinculado.nome}" else ""
             Text("${missao.pontos} XP$sufixoChefao", style = MaterialTheme.typography.bodySmall)
+            if (missao.diasSeguidosIncompleta > 0) {
+                Text(
+                    "🔥 ${missao.diasSeguidosIncompleta}x atrasada",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+        }
+        if (travada) {
+            Text(
+                "🔒 até ${formatarDataIsoPtBr(missao.travadaAte!!)}",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(end = 4.dp)
+            )
+        } else {
+            IconButton(onClick = { onEditar(missao) }) { Text("✏️") }
+            IconButton(onClick = { onTrancar(missao) }) { Text("🔒") }
+            IconButton(onClick = { onExcluir(missao) }) { Text("🗑️") }
         }
     }
 }
@@ -195,30 +287,60 @@ private fun LinhaChefao(chefao: Chefao) {
 }
 
 @Composable
-private fun DialogoAdicionarMissao(
-    chefoesAtivos: List<Chefao>,
-    onConfirmar: (descricao: String, pontos: Int, atributos: List<String>, categoria: String, chefaoId: Long?) -> Unit,
+private fun MissaoFormDialog(
+    titulo: String,
+    confirmLabel: String,
+    chefoesSelecionaveis: List<Chefao>,
+    inicial: Missao?,
+    onConfirmar: (descricao: String, pontos: Int, atributos: List<String>, categoria: String, recorrenciaTipo: String, diaSemana: Int?, chefaoId: Long?) -> Unit,
     onCancelar: () -> Unit
 ) {
-    var descricao by rememberSaveable { mutableStateOf("") }
-    var pontosTexto by rememberSaveable { mutableStateOf("10") }
-    var atributosTexto by rememberSaveable { mutableStateOf("") }
-    var categoria by rememberSaveable { mutableStateOf("") }
-    var chefaoSelecionado by remember { mutableStateOf<Chefao?>(null) }
+    var descricao by rememberSaveable { mutableStateOf(inicial?.descricao ?: "") }
+    var pontosTexto by rememberSaveable { mutableStateOf((inicial?.pontos ?: 10).toString()) }
+    var atributosTexto by rememberSaveable { mutableStateOf(inicial?.atributos?.joinToString(", ") ?: "") }
+    var categoria by rememberSaveable { mutableStateOf(inicial?.categoria ?: "") }
+    var semanal by rememberSaveable { mutableStateOf(inicial?.recorrenciaTipo == "semanal") }
+    var diaSemanaIndex by rememberSaveable { mutableStateOf(inicial?.diaSemana ?: 0) }
+    var chefaoSelecionado by remember { mutableStateOf(chefoesSelecionaveis.find { it.id == inicial?.chefaoId }) }
     var menuChefaoAberto by remember { mutableStateOf(false) }
+    var menuDiaAberto by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onCancelar,
-        title = { Text("Adicionar missão") },
+        title = { Text(titulo) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(descricao, { descricao = it }, label = { Text("Descrição") }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(pontosTexto, { pontosTexto = it.filter(Char::isDigit) }, label = { Text("Pontos (XP)") }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(atributosTexto, { atributosTexto = it }, label = { Text("Atributos (separados por vírgula)") }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(categoria, { categoria = it }, label = { Text("Categoria") }, modifier = Modifier.fillMaxWidth())
+
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Recorrência:", style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { semanal = false }) { Text(if (!semanal) "● Diária" else "○ Diária") }
+                    TextButton(onClick = { semanal = true }) { Text(if (semanal) "● Semanal" else "○ Semanal") }
+                }
+                if (semanal) {
+                    ExposedDropdownMenuBox(expanded = menuDiaAberto, onExpandedChange = { menuDiaAberto = it }) {
+                        OutlinedTextField(
+                            value = NOMES_DIAS_SEMANA[diaSemanaIndex],
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Dia da semana") },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = menuDiaAberto) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        DropdownMenu(expanded = menuDiaAberto, onDismissRequest = { menuDiaAberto = false }) {
+                            NOMES_DIAS_SEMANA.forEachIndexed { indice, nome ->
+                                DropdownMenuItem(text = { Text(nome) }, onClick = { diaSemanaIndex = indice; menuDiaAberto = false })
+                            }
+                        }
+                    }
+                }
+
                 ExposedDropdownMenuBox(expanded = menuChefaoAberto, onExpandedChange = { menuChefaoAberto = it }) {
                     OutlinedTextField(
-                        value = chefaoSelecionado?.nome ?: "(nenhum)",
+                        value = chefaoSelecionado?.let { it.nome + if (it.estado != "ativo") " (selado)" else "" } ?: "(nenhum)",
                         onValueChange = {},
                         readOnly = true,
                         label = { Text("Vincular a chefão (opcional)") },
@@ -227,8 +349,9 @@ private fun DialogoAdicionarMissao(
                     )
                     DropdownMenu(expanded = menuChefaoAberto, onDismissRequest = { menuChefaoAberto = false }) {
                         DropdownMenuItem(text = { Text("(nenhum)") }, onClick = { chefaoSelecionado = null; menuChefaoAberto = false })
-                        for (chefao in chefoesAtivos) {
-                            DropdownMenuItem(text = { Text(chefao.nome) }, onClick = { chefaoSelecionado = chefao; menuChefaoAberto = false })
+                        for (chefao in chefoesSelecionaveis) {
+                            val rotulo = chefao.nome + if (chefao.estado != "ativo") " (selado)" else ""
+                            DropdownMenuItem(text = { Text(rotulo) }, onClick = { chefaoSelecionado = chefao; menuChefaoAberto = false })
                         }
                     }
                 }
@@ -239,9 +362,35 @@ private fun DialogoAdicionarMissao(
                 enabled = descricao.isNotBlank() && categoria.isNotBlank(),
                 onClick = {
                     val atributos = atributosTexto.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-                    onConfirmar(descricao, pontosTexto.toIntOrNull() ?: 10, atributos, categoria, chefaoSelecionado?.id)
+                    onConfirmar(
+                        descricao, pontosTexto.toIntOrNull() ?: 10, atributos, categoria,
+                        if (semanal) "semanal" else "diaria", if (semanal) diaSemanaIndex else null,
+                        chefaoSelecionado?.id
+                    )
                 }
-            ) { Text("Adicionar") }
+            ) { Text(confirmLabel) }
+        },
+        dismissButton = { TextButton(onClick = onCancelar) { Text("Cancelar") } }
+    )
+}
+
+@Composable
+private fun DialogoTrancarMissao(onConfirmar: (dias: Int) -> Unit, onCancelar: () -> Unit) {
+    var diasTexto by rememberSaveable { mutableStateOf("7") }
+    AlertDialog(
+        onDismissRequest = onCancelar,
+        title = { Text("Trancar missão") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Nome, pontos, atributos, chefão vinculado e exclusão ficam bloqueados até a data. Concluir/desmarcar continua livre.")
+                OutlinedTextField(
+                    diasTexto, { diasTexto = it.filter(Char::isDigit) },
+                    label = { Text("Por quantos dias?") }, modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = { diasTexto.toIntOrNull()?.let { if (it > 0) onConfirmar(it) } }) { Text("Trancar") }
         },
         dismissButton = { TextButton(onClick = onCancelar) { Text("Cancelar") } }
     )

@@ -43,6 +43,12 @@ private fun ativoNoDia(missao: Missao, diaSemanaJs: Int): Boolean =
 /** `cursor.getDay()` do site (0=domingo) a partir de um `java.time.DayOfWeek` (1=segunda..7=domingo). */
 private fun LocalDate.diaSemanaJs(): Int = dayOfWeek.value % 7
 
+/** `textoMissaoTravadaAte` no site -- "AAAA-MM-DD" -> "DD/MM/AAAA". */
+fun formatarDataIsoPtBr(iso: String): String {
+    val data = LocalDate.parse(iso)
+    return "%02d/%02d/%04d".format(data.dayOfMonth, data.monthValue, data.year)
+}
+
 /** `missaoConcluidaNoDia` no site: só o 1º dia do laço de recuperação pode usar o estado "vivo" de
  * `feitoHoje`; todo dia (inclusive o 1º) também aceita um registro em `feitoEm` pra aquela data. */
 private fun missaoConcluidaNoDia(missao: Missao, dataIsoDoDia: String, ehPrimeiroDiaDoLaco: Boolean): Boolean {
@@ -103,6 +109,12 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
     private val _ultimoErroSync = MutableStateFlow<String?>(null)
     val ultimoErroSync: StateFlow<String?> = _ultimoErroSync
 
+    /** Mensagens transitórias de operações bloqueadas (ex.: tentar editar/excluir/trancar uma
+     * missão já travada) -- mesmo espírito dos `alert()` do site, só que via Snackbar na UI. */
+    private val _avisoOperacao = MutableStateFlow<String?>(null)
+    val avisoOperacao: StateFlow<String?> = _avisoOperacao
+    fun limparAviso() { _avisoOperacao.value = null }
+
     fun missoesFlow(): Flow<List<Missao>> = missaoDao.observarTodas()
     fun chefoesFlow(): Flow<List<Chefao>> = chefaoDao.observarTodos()
     fun conquistasFlow(): Flow<List<Conquista>> = conquistaDao.observarTodas()
@@ -114,7 +126,10 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
         return missoes.filter { ativoNoDia(it, diaSemanaHoje) && !it.feitoHoje }.sumOf { calcularPontosEscalonados(it) }
     }
 
-    suspend fun adicionarMissao(descricao: String, pontos: Int, atributos: List<String>, categoria: String, chefaoId: Long?) {
+    suspend fun adicionarMissao(
+        descricao: String, pontos: Int, atributos: List<String>, categoria: String,
+        recorrenciaTipo: String, diaSemana: Int?, chefaoId: Long?
+    ) {
         missaoDao.upsert(
             Missao(
                 id = System.currentTimeMillis(),
@@ -122,9 +137,66 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
                 pontos = pontos,
                 atributos = atributos,
                 categoria = categoria,
+                recorrenciaTipo = recorrenciaTipo,
+                diaSemana = diaSemana,
                 chefaoId = chefaoId
             )
         )
+    }
+
+    /** Editar conteúdo de uma missão já existente -- porta `editarCampo`/`editarCampoNumerico` do
+     * site, como uma única operação atômica (o diálogo edita todos os campos de uma vez, em vez de
+     * campo a campo como o site). Bloqueada enquanto a missão estiver travada. Preserva todos os
+     * campos locais/transitórios (feitoEm, feitoHoje, diasSeguidosIncompleta,
+     * ultimoValorConcedido, diasAntesDoUltimoCompleto, travadaAte) -- nunca sobrescrever isso a
+     * partir do diálogo de edição. */
+    suspend fun editarMissao(
+        id: Long, descricao: String, pontos: Int, atributos: List<String>, categoria: String,
+        recorrenciaTipo: String, diaSemana: Int?, chefaoId: Long?
+    ) = mutex.withLock {
+        val existente = missaoDao.buscarPorId(id) ?: return@withLock
+        if (estaMissaoTravada(existente)) {
+            _avisoOperacao.value = "Essa missão está trancada até ${formatarDataIsoPtBr(existente.travadaAte!!)} — não pode ser editada até lá."
+            return@withLock
+        }
+        missaoDao.upsert(
+            existente.copy(
+                descricao = descricao, pontos = pontos, atributos = atributos, categoria = categoria,
+                recorrenciaTipo = recorrenciaTipo, diaSemana = diaSemana, chefaoId = chefaoId
+            )
+        )
+    }
+
+    /** Excluir uma missão -- porta `removerItem` do site: bloqueada se travada; se a missão
+     * estava concluída hoje, estorna os pontos concedidos, a maestria e o dano aplicado ao chefão
+     * vinculado (nunca deixar "dano preso" num chefão por uma missão apagada). */
+    suspend fun removerMissao(id: Long) = mutex.withLock {
+        val missao = missaoDao.buscarPorId(id) ?: return@withLock
+        if (estaMissaoTravada(missao)) {
+            _avisoOperacao.value = "Essa missão está trancada até ${formatarDataIsoPtBr(missao.travadaAte!!)} — não pode ser excluída até lá."
+            return@withLock
+        }
+        if (missao.feitoHoje) {
+            val pontosConcedidos = missao.ultimoValorConcedido ?: missao.pontos
+            stats.pontosAcumulados = (stats.pontosAcumulados - pontosConcedidos).coerceAtLeast(0)
+            aplicarDeltaMaestria(missao.atributos, -pontosConcedidos)
+            missao.chefaoId?.let { curarChefao(it, pontosConcedidos) }
+        }
+        missaoDao.remover(id)
+    }
+
+    /** "Trancar" uma missão por N dias -- porta `travarMissao` do site. Local-only (`travadaAte`
+     * não entra na sincronização -- ver `Missao.travadaAte`). Não-op (com aviso) se já estiver
+     * travada ou se N<=0 -- de propósito não existe "estender"/destravar manualmente (mesma regra
+     * do site: só destrava sozinha quando a data passa). */
+    suspend fun trancarMissao(id: Long, dias: Int) {
+        if (dias <= 0) return
+        val missao = missaoDao.buscarPorId(id) ?: return
+        if (estaMissaoTravada(missao)) {
+            _avisoOperacao.value = "Essa missão já está trancada até ${formatarDataIsoPtBr(missao.travadaAte!!)}."
+            return
+        }
+        missaoDao.upsert(missao.copy(travadaAte = LocalDate.now().plusDays(dias.toLong()).toString()))
     }
 
     suspend fun adicionarChefao(nome: String, maxHp: Int) {
@@ -425,7 +497,10 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
                     feitoHoje = registroHoje?.valor == true,
                     diasSeguidosIncompleta = existente?.diasSeguidosIncompleta ?: 0,
                     ultimoValorConcedido = existente?.ultimoValorConcedido,
-                    diasAntesDoUltimoCompleto = existente?.diasAntesDoUltimoCompleto
+                    diasAntesDoUltimoCompleto = existente?.diasAntesDoUltimoCompleto,
+                    // travadaAte é local-only (não vem do sync) -- preservar o que já havia, senão
+                    // uma sincronização destravaria silenciosamente qualquer missão trancada.
+                    travadaAte = existente?.travadaAte
                 )
             )
         }
