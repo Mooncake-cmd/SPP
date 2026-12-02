@@ -416,7 +416,13 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
                     diaSemana = sincronizado.recorrencia.diaSemana,
                     chefaoId = sincronizado.chefaoId,
                     feitoEm = feitoEmConvertido,
-                    feitoHoje = existente?.feitoHoje ?: (registroHoje?.valor == true),
+                    // Antes: `existente?.feitoHoje ?: ...` nunca disparava o fallback pra uma missão
+                    // já existente (feitoHoje é Boolean não-nulo), então marcar/desmarcar em outro
+                    // aparelho nunca refletia aqui -- só item NOVO usava o valor certo. Mesmo bug
+                    // corrigido em script.js (aplicarItensSincronizados, sites main/claude-android-
+                    // nativo) -- unifica pra sempre confiar em registroHoje, a mesma fonte "quem mexeu
+                    // mais recente" que o merge já resolveu.
+                    feitoHoje = registroHoje?.valor == true,
                     diasSeguidosIncompleta = existente?.diasSeguidosIncompleta ?: 0,
                     ultimoValorConcedido = existente?.ultimoValorConcedido,
                     diasAntesDoUltimoCompleto = existente?.diasAntesDoUltimoCompleto
