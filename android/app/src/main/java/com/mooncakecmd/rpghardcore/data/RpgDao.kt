@@ -42,6 +42,9 @@ interface ChefaoDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun inserirTodos(chefoes: List<Chefao>)
 
+    @Query("DELETE FROM chefoes WHERE id = :id")
+    suspend fun remover(id: Long)
+
     @Query("DELETE FROM chefoes")
     suspend fun limparTodos()
 }

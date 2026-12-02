@@ -430,7 +430,10 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
         danoChefoesFinal: Map<String, Int>
     ) {
         for ((chave, sincronizado) in chefoesContentFinal) {
-            if (sincronizado.removido) continue
+            if (sincronizado.removido) {
+                chefaoDao.remover(sincronizado.id)
+                continue
+            }
             val maxHp = sincronizado.maxHp
             val hp = (maxHp - (danoChefoesFinal[chave] ?: 0)).coerceIn(0, maxHp)
             chefaoDao.upsert(
