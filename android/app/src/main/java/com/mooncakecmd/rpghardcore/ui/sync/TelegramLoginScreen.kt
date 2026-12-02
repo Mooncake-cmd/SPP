@@ -21,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.mooncakecmd.rpghardcore.ui.missions.GameViewModel
 import kotlinx.coroutines.launch
@@ -55,7 +56,12 @@ fun TelegramLoginScreen(viewModel: GameViewModel, onVoltar: () -> Unit) {
                 EtapaLogin.CREDENCIAIS -> {
                     Text("Crie api_id/api_hash em my.telegram.org (uma vez só).")
                     OutlinedTextField(apiId, { apiId = it.filter(Char::isDigit) }, label = { Text("api_id") })
-                    OutlinedTextField(apiHash, { apiHash = it }, label = { Text("api_hash") })
+                    OutlinedTextField(
+                        apiHash,
+                        { apiHash = it },
+                        label = { Text("api_hash") },
+                        visualTransformation = PasswordVisualTransformation()
+                    )
                     Button(onClick = {
                         scope.launch {
                             erro = null
@@ -98,7 +104,12 @@ fun TelegramLoginScreen(viewModel: GameViewModel, onVoltar: () -> Unit) {
                     }) { Text("Confirmar") }
                 }
                 EtapaLogin.SENHA -> {
-                    OutlinedTextField(senha, { senha = it }, label = { Text("Senha de duas etapas") })
+                    OutlinedTextField(
+                        senha,
+                        { senha = it },
+                        label = { Text("Senha de duas etapas") },
+                        visualTransformation = PasswordVisualTransformation()
+                    )
                     Button(onClick = {
                         scope.launch {
                             erro = null
