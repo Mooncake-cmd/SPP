@@ -39,6 +39,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     val avisoOperacao = repo.avisoOperacao
     val chefaoDerrotado = repo.chefaoDerrotado
     val pontosAcumulados = repo.pontosAcumulados
+    val maestriaAcumulada = repo.maestriaAcumulada
 
     init {
         // Equivalente a rodarResetDiarioEGameOverUmaVez() chamado no carregamento do app (ver

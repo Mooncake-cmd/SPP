@@ -134,6 +134,11 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
     val pontosAcumulados: StateFlow<Long> = _pontosAcumulados
     private fun atualizarPontosSnapshot() { _pontosAcumulados.value = stats.pontosAcumulados }
 
+    /** `dados.maestriaAcumulada` reativo pra UI (Radar de Atributos, Fase 7d). */
+    private val _maestriaAcumulada = MutableStateFlow(stats.maestriaAcumulada)
+    val maestriaAcumulada: StateFlow<Map<String, Long>> = _maestriaAcumulada
+    private fun atualizarMaestriaSnapshot() { _maestriaAcumulada.value = stats.maestriaAcumulada }
+
     /** Mensagens transitórias de operações bloqueadas (ex.: tentar editar/excluir/trancar uma
      * missão já travada) -- mesmo espírito dos `alert()` do site, só que via Snackbar na UI. */
     private val _avisoOperacao = MutableStateFlow<String?>(null)
@@ -429,6 +434,7 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
             stats.pontosAcumulados = resultado.pontosFinal
             stats.maestriaAcumulada = resultado.maestriaFinal
             atualizarPontosSnapshot()
+            atualizarMaestriaSnapshot()
             if (resultado.novasConquistas.isNotEmpty()) {
                 conquistaDao.inserirTodas(resultado.novasConquistas.map { Conquista(it.id, it.titulo, it.tipo, it.dataConclusao, it.passos) })
             }
@@ -480,6 +486,7 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
         stats.pontosAcumulados = 0
         stats.maestriaAcumulada = emptyMap()
         atualizarPontosSnapshot()
+        atualizarMaestriaSnapshot()
         vitalPrefs.resetar()
         atualizarVitalSnapshot()
         _gameOver.value = false
@@ -507,6 +514,7 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
         stats.maestriaAcumulada = stats.maestriaAcumulada.toMutableMap().apply {
             for (atributo in atributos) this[atributo] = ((this[atributo] ?: 0L) + delta).coerceAtLeast(0)
         }
+        atualizarMaestriaSnapshot()
     }
 
     /**

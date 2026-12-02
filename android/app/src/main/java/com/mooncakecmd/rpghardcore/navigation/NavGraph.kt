@@ -47,6 +47,7 @@ fun RpgNavHost(navController: NavHostController = rememberNavController()) {
     val vital by viewModel.vital.collectAsState()
     val gameOver by viewModel.gameOver.collectAsState()
     val pontosAcumulados by viewModel.pontosAcumulados.collectAsState()
+    val maestriaAcumulada by viewModel.maestriaAcumulada.collectAsState()
     val syncEmAndamento by viewModel.syncEmAndamento.collectAsState()
     val ultimoErroSync by viewModel.ultimoErroSync.collectAsState()
     val avisoOperacao by viewModel.avisoOperacao.collectAsState()
@@ -80,6 +81,7 @@ fun RpgNavHost(navController: NavHostController = rememberNavController()) {
                     vital = vital,
                     danoPrevistoHoje = viewModel.calcularDanoPrevistoHoje(),
                     pontosAcumulados = pontosAcumulados,
+                    maestriaAcumulada = maestriaAcumulada,
                     syncEmAndamento = syncEmAndamento,
                     ultimoErroSync = ultimoErroSync,
                     avisoOperacao = avisoOperacao,

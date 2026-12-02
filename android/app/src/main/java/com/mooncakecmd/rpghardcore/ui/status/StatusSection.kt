@@ -22,12 +22,18 @@ import com.mooncakecmd.rpghardcore.data.calcularNivel
 /**
  * Status do Jogador -- embutido no topo do MissionsScreen (não é um destino de navegação novo,
  * mesmo critério já usado pros Chefões na Fase 3: o site junta tudo numa `aba-rpg` só). Nível/XP,
- * barra de HP, streak+recorde, dano previsto agregado (`calcularDanoPrevistoHoje`), e os últimos
- * 30 dias como uma lista horizontal simples de cartões -- sem gráfico/Vico nesta fase (ver plano,
- * Fase 4/7d).
+ * barra de HP, streak+recorde, dano previsto agregado (`calcularDanoPrevistoHoje`), radar de
+ * maestria por atributo, e os últimos 30 dias como gráfico de linha (HP x XP) + lista horizontal
+ * de cartões com os valores exatos (ver plano, Fase 4/7d).
  */
 @Composable
-fun StatusSection(vital: VitalSnapshot, danoPrevistoHoje: Int, pontosAcumulados: Long, modifier: Modifier = Modifier) {
+fun StatusSection(
+    vital: VitalSnapshot,
+    danoPrevistoHoje: Int,
+    pontosAcumulados: Long,
+    maestriaAcumulada: Map<String, Long>,
+    modifier: Modifier = Modifier
+) {
     val nivelInfo = calcularNivel(pontosAcumulados)
     Column(modifier = modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Status do Jogador", style = MaterialTheme.typography.titleMedium)
@@ -56,8 +62,12 @@ fun StatusSection(vital: VitalSnapshot, danoPrevistoHoje: Int, pontosAcumulados:
 
         Text("🔥 Sequência: ${vital.streakAtual}  ·  Recorde: ${vital.streakRecorde}", style = MaterialTheme.typography.bodyMedium)
 
+        Text("📊 Radar de Atributos", style = MaterialTheme.typography.labelLarge)
+        RadarMaestriaChart(maestria = maestriaAcumulada, modifier = Modifier.fillMaxWidth())
+
         if (vital.historicoDiario.isNotEmpty()) {
             Text("Histórico (últimos ${vital.historicoDiario.size} dias)", style = MaterialTheme.typography.labelLarge)
+            HistoricoLineChart(historico = vital.historicoDiario, maxHp = vital.maxHp, modifier = Modifier.fillMaxWidth())
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(vital.historicoDiario.asReversed()) { entrada -> CartaoHistoricoDiario(entrada) }
             }

@@ -78,6 +78,7 @@ fun MissionsScreen(
     vital: VitalSnapshot,
     danoPrevistoHoje: Int,
     pontosAcumulados: Long,
+    maestriaAcumulada: Map<String, Long>,
     syncEmAndamento: Boolean,
     ultimoErroSync: String?,
     avisoOperacao: String?,
@@ -158,7 +159,14 @@ fun MissionsScreen(
                 )
             }
             LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                item { StatusSection(vital = vital, danoPrevistoHoje = danoPrevistoHoje, pontosAcumulados = pontosAcumulados) }
+                item {
+                    StatusSection(
+                        vital = vital,
+                        danoPrevistoHoje = danoPrevistoHoje,
+                        pontosAcumulados = pontosAcumulados,
+                        maestriaAcumulada = maestriaAcumulada
+                    )
+                }
                 item { HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp)) }
                 item { SecaoTitulo("Missões de hoje") }
                 // Agrupa por categoria, preservando a ordem de primeira aparição em `missoes` —
