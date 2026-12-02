@@ -17,6 +17,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,7 +29,7 @@ import androidx.compose.ui.unit.dp
 import com.mooncakecmd.rpghardcore.ui.missions.GameViewModel
 import kotlinx.coroutines.launch
 
-private enum class EtapaLogin { CREDENCIAIS, TELEFONE, CODIGO, SENHA, CARREGANDO, CONECTADO }
+private enum class EtapaLogin { VERIFICANDO, CREDENCIAIS, TELEFONE, CODIGO, SENHA, CARREGANDO, CONECTADO }
 
 /**
  * Login em etapas do Telegram (mesmo fluxo de script.js: telegramLoginEnviarCodigo/
@@ -38,7 +39,7 @@ private enum class EtapaLogin { CREDENCIAIS, TELEFONE, CODIGO, SENHA, CARREGANDO
  */
 @Composable
 fun TelegramLoginScreen(viewModel: GameViewModel, onVoltar: () -> Unit, onAbrirDiagnosticoWebView: () -> Unit) {
-    var etapa by remember { mutableStateOf(EtapaLogin.CREDENCIAIS) }
+    var etapa by remember { mutableStateOf(EtapaLogin.VERIFICANDO) }
     var erro by remember { mutableStateOf<String?>(null) }
     var apiId by remember { mutableStateOf("") }
     var apiHash by remember { mutableStateOf("") }
@@ -46,6 +47,20 @@ fun TelegramLoginScreen(viewModel: GameViewModel, onVoltar: () -> Unit, onAbrirD
     var codigo by remember { mutableStateOf("") }
     var senha by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
+
+    // A tela abria sempre no formulário em branco, mesmo quando já existia uma sessão salva (o
+    // usuário via "pedindo login de novo" e achava que tinha desconectado, quando na real a sessão
+    // podia estar intacta -- a tela que nunca checava). Verifica de verdade antes de decidir o que
+    // mostrar.
+    LaunchedEffect(Unit) {
+        try {
+            val estado = viewModel.estadoLogin()
+            etapa = if (estado.temSessao) EtapaLogin.CONECTADO else EtapaLogin.CREDENCIAIS
+        } catch (e: Exception) {
+            erro = e.message
+            etapa = EtapaLogin.CREDENCIAIS
+        }
+    }
 
     Scaffold(topBar = { TopAppBar(title = { Text("Conectar Telegram") }) }) { padding ->
         Column(
@@ -61,6 +76,7 @@ fun TelegramLoginScreen(viewModel: GameViewModel, onVoltar: () -> Unit, onAbrirD
             }
 
             when (etapa) {
+                EtapaLogin.VERIFICANDO -> CircularProgressIndicator()
                 EtapaLogin.CREDENCIAIS -> {
                     Text("Crie api_id/api_hash em my.telegram.org (uma vez só).")
                     OutlinedTextField(apiId, { apiId = it.filter(Char::isDigit) }, label = { Text("api_id") })
@@ -133,8 +149,18 @@ fun TelegramLoginScreen(viewModel: GameViewModel, onVoltar: () -> Unit, onAbrirD
                 }
                 EtapaLogin.CARREGANDO -> CircularProgressIndicator()
                 EtapaLogin.CONECTADO -> {
-                    Text("✅ Conectado! A sincronização já começou.")
+                    Text("✅ Conectado ao Telegram. A sincronização já roda normalmente.")
                     Button(onClick = onVoltar) { Text("Voltar") }
+                    TextButton(onClick = {
+                        scope.launch {
+                            erro = null
+                            etapa = EtapaLogin.CARREGANDO
+                            try {
+                                viewModel.desconectarTelegram()
+                                etapa = EtapaLogin.CREDENCIAIS
+                            } catch (e: Exception) { erro = e.message; etapa = EtapaLogin.CONECTADO }
+                        }
+                    }) { Text("Desconectar") }
                 }
             }
 
