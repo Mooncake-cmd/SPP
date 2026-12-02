@@ -7785,7 +7785,17 @@ function aplicarItensSincronizados(se, itensFinalMapa) {
         vistos.add(chave);
         const sincronizado = itensFinalMapa[chave];
         if (!sincronizado || sincronizado.removido) continue;
-        resultado.push({ ...itemLocal, ...se.selecionarCampos(sincronizado, se.CAMPOS_CONTEUDO_ITEM_SYNC), feitoEm: sincronizado.feitoEm || {} });
+        // NOVO: antes, só feitoEm (o histórico) vinha do merge -- a caixinha de HOJE (item.feito)
+        // continuava sempre com o valor local antigo. Unifica com o ramo de item NOVO abaixo, que já
+        // derivava feito corretamente do merge.
+        const feitoEm = sincronizado.feitoEm || {};
+        const registroHoje = feitoEm[hojeISO()];
+        resultado.push({
+            ...itemLocal,
+            ...se.selecionarCampos(sincronizado, se.CAMPOS_CONTEUDO_ITEM_SYNC),
+            feitoEm,
+            feito: !!(registroHoje && registroHoje.valor === true)
+        });
     }
     for (const [chave, sincronizado] of Object.entries(itensFinalMapa)) {
         if (vistos.has(chave) || sincronizado.removido) continue;
