@@ -63,7 +63,8 @@ fun MissionsScreen(
     onAdicionarChefao: (nome: String, maxHp: Int) -> Unit,
     onSincronizar: () -> Unit,
     onAbrirLogin: () -> Unit,
-    onAbrirConquistas: () -> Unit
+    onAbrirConquistas: () -> Unit,
+    onVerificarAtualizacao: () -> Unit
 ) {
     var mostrarDialogoMissao by rememberSaveable { mutableStateOf(false) }
     var mostrarDialogoChefao by rememberSaveable { mutableStateOf(false) }
@@ -80,6 +81,7 @@ fun MissionsScreen(
                     }
                     TextButton(onClick = onAbrirConquistas) { Text("🏆") }
                     TextButton(onClick = onAbrirLogin) { Text("Telegram") }
+                    IconButton(onClick = onVerificarAtualizacao) { Text("⟳") }
                 }
             )
         },

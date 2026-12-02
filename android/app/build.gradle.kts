@@ -14,14 +14,37 @@ android {
         applicationId = "com.mooncakecmd.rpghardcore"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0-dev"
+        // Builds locais (debug, ou `assembleRelease` manual sem -P) continuam fixos em 1/"0.1.0-dev":
+        // só a CI de release (.github/workflows/release.yml) passa essas propriedades, usando
+        // github.run_number como versionCode -- estritamente crescente a cada execução do workflow,
+        // sem precisar editar este arquivo manualmente a cada release (ver plano, Fase 5).
+        versionCode = (project.findProperty("versionCodeOverride") as String?)?.toIntOrNull() ?: 1
+        versionName = project.findProperty("versionNameOverride") as String? ?: "0.1.0-dev"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        create("release") {
+            // Só populado quando a CI de release define essas env vars (nunca em build local) --
+            // ver buildTypes.release abaixo, que só atribui este signingConfig condicionalmente.
+            val keystorePath = System.getenv("ANDROID_RELEASE_KEYSTORE_PATH")
+            if (keystorePath != null) {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("ANDROID_RELEASE_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ANDROID_RELEASE_KEY_ALIAS")
+                keyPassword = System.getenv("ANDROID_RELEASE_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            // Sem as env vars (qualquer build local), gera um APK release não assinado, igual a
+            // antes desta mudança -- só a CI assina de verdade.
+            if (System.getenv("ANDROID_RELEASE_KEYSTORE_PATH") != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
@@ -35,6 +58,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true // expõe BuildConfig.VERSION_CODE pro checker de atualização (Fase 5)
     }
 }
 

@@ -1,9 +1,14 @@
 package com.mooncakecmd.rpghardcore.navigation
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -18,6 +23,9 @@ import com.mooncakecmd.rpghardcore.ui.missions.MissionsScreen
 import com.mooncakecmd.rpghardcore.ui.status.GameOverDialog
 import com.mooncakecmd.rpghardcore.ui.sync.TelegramLoginScreen
 import com.mooncakecmd.rpghardcore.ui.sync.VitalConflictDialog
+import com.mooncakecmd.rpghardcore.update.UpdateBanner
+import com.mooncakecmd.rpghardcore.update.UpdateState
+import com.mooncakecmd.rpghardcore.update.UpdateViewModel
 
 private const val ROTA_MISSOES = "missoes"
 private const val ROTA_LOGIN = "login"
@@ -41,40 +49,68 @@ fun RpgNavHost(navController: NavHostController = rememberNavController()) {
     val ultimoErroSync by viewModel.ultimoErroSync.collectAsState()
     val vitalConflict by viewModel.vitalConflict.collectAsState()
 
+    val updateViewModel: UpdateViewModel = viewModel()
+    val updateState by updateViewModel.state.collectAsState()
+    val context = LocalContext.current
+
     // Equivalente ao listener de `visibilitychange` do site: cobre "app ficou em background
     // atravessando a meia-noite" sem precisar de um job de meia-noite exato (ver plano, Fase 4).
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) viewModel.rodarResetDiarioEGameOverUmaVez()
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.rodarResetDiarioEGameOverUmaVez()
+                updateViewModel.verificarAtualizacao()
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    NavHost(navController = navController, startDestination = ROTA_MISSOES) {
-        composable(ROTA_MISSOES) {
-            MissionsScreen(
-                missoes = missoes,
-                chefoes = chefoes,
-                vital = vital,
-                danoPrevistoHoje = viewModel.calcularDanoPrevistoHoje(),
-                syncEmAndamento = syncEmAndamento,
-                ultimoErroSync = ultimoErroSync,
-                onAlternarMissao = viewModel::alternarMissao,
-                onAdicionarMissao = viewModel::adicionarMissao,
-                onAdicionarChefao = viewModel::adicionarChefao,
-                onSincronizar = viewModel::sincronizar,
-                onAbrirLogin = { navController.navigate(ROTA_LOGIN) },
-                onAbrirConquistas = { navController.navigate(ROTA_CONQUISTAS) }
-            )
+    Box(modifier = Modifier.fillMaxSize()) {
+        NavHost(navController = navController, startDestination = ROTA_MISSOES) {
+            composable(ROTA_MISSOES) {
+                MissionsScreen(
+                    missoes = missoes,
+                    chefoes = chefoes,
+                    vital = vital,
+                    danoPrevistoHoje = viewModel.calcularDanoPrevistoHoje(),
+                    syncEmAndamento = syncEmAndamento,
+                    ultimoErroSync = ultimoErroSync,
+                    onAlternarMissao = viewModel::alternarMissao,
+                    onAdicionarMissao = viewModel::adicionarMissao,
+                    onAdicionarChefao = viewModel::adicionarChefao,
+                    onSincronizar = viewModel::sincronizar,
+                    onAbrirLogin = { navController.navigate(ROTA_LOGIN) },
+                    onAbrirConquistas = { navController.navigate(ROTA_CONQUISTAS) },
+                    onVerificarAtualizacao = { updateViewModel.verificarAtualizacao(forcar = true) }
+                )
+            }
+            composable(ROTA_LOGIN) {
+                TelegramLoginScreen(viewModel = viewModel, onVoltar = { navController.popBackStack() })
+            }
+            composable(ROTA_CONQUISTAS) {
+                AchievementsScreen(conquistas = conquistas, onVoltar = { navController.popBackStack() })
+            }
         }
-        composable(ROTA_LOGIN) {
-            TelegramLoginScreen(viewModel = viewModel, onVoltar = { navController.popBackStack() })
-        }
-        composable(ROTA_CONQUISTAS) {
-            AchievementsScreen(conquistas = conquistas, onVoltar = { navController.popBackStack() })
-        }
+
+        UpdateBanner(
+            state = updateState,
+            modifier = Modifier.align(Alignment.BottomCenter),
+            onAtualizarClick = {
+                when (val s = updateState) {
+                    is UpdateState.Available -> updateViewModel.baixar(s.info)
+                    is UpdateState.ProntoParaInstalar ->
+                        if (updateViewModel.canInstallUnknownApps()) {
+                            context.startActivity(updateViewModel.intentInstalar(s.apkFile))
+                        } else {
+                            context.startActivity(updateViewModel.intentPermissaoInstalacao())
+                        }
+                    else -> Unit
+                }
+            },
+            onDispensarClick = updateViewModel::dispensar
+        )
     }
 
     vitalConflict?.let { conflito ->
