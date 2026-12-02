@@ -2,6 +2,9 @@ package com.mooncakecmd.rpghardcore.syncbridge
 
 import android.webkit.JavascriptInterface
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -20,6 +23,12 @@ internal class AndroidSyncInterface(
 
     @JavascriptInterface
     fun onSyncError(requestId: String, errorJson: String) {
-        pending.remove(requestId)?.completeExceptionally(SyncBridgeException(errorJson))
+        // errorJson vem como {"message": "..."} (ver bridge.js:responder) -- extrai só o texto pra
+        // não vazar JSON cru numa tela de erro do app; se o parse falhar por algum motivo, cai pro
+        // JSON bruto mesmo (melhor que esconder o erro).
+        val mensagem = runCatching {
+            Json.parseToJsonElement(errorJson).jsonObject["message"]?.jsonPrimitive?.content
+        }.getOrNull() ?: errorJson
+        pending.remove(requestId)?.completeExceptionally(SyncBridgeException(mensagem))
     }
 }

@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -47,7 +49,7 @@ fun TelegramLoginScreen(viewModel: GameViewModel, onVoltar: () -> Unit) {
 
     Scaffold(topBar = { TopAppBar(title = { Text("Conectar Telegram") }) }) { padding ->
         Column(
-            modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
+            modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (erro != null) Text(erro!!, color = MaterialTheme.colorScheme.error)
@@ -65,10 +67,11 @@ fun TelegramLoginScreen(viewModel: GameViewModel, onVoltar: () -> Unit) {
                     Button(onClick = {
                         scope.launch {
                             erro = null
+                            etapa = EtapaLogin.CARREGANDO
                             try {
                                 viewModel.salvarCredenciais(apiId.toInt(), apiHash)
                                 etapa = EtapaLogin.TELEFONE
-                            } catch (e: Exception) { erro = e.message }
+                            } catch (e: Exception) { erro = e.message; etapa = EtapaLogin.CREDENCIAIS }
                         }
                     }) { Text("Continuar") }
                 }

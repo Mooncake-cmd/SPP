@@ -2,6 +2,8 @@ package com.mooncakecmd.rpghardcore.syncbridge
 
 import android.content.Context
 import android.util.Log
+import android.webkit.ConsoleMessage
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -21,7 +23,9 @@ import com.mooncakecmd.rpghardcore.syncbridge.model.SyncProgressoResult
 import com.mooncakecmd.rpghardcore.syncbridge.model.VitalConflict
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -29,9 +33,13 @@ import kotlinx.serialization.json.Json
 import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 
 private const val TAG = "SyncBridge"
 private const val HOST_URL = "https://appassets.androidx.webkit.net/assets/sync/host.html"
+private const val TIMEOUT_PAGINA_MS = 15_000L
+private const val TIMEOUT_CHAMADA_MS = 20_000L
+private const val MAX_DIAGNOSTICOS = 10
 
 /**
  * Fachada Kotlin pra WebView escondida que hospeda sync-engine.js (ver plano §2 e
@@ -50,6 +58,18 @@ class SyncBridge internal constructor(context: Context) {
     private val pageReady = CompletableDeferred<Unit>()
     private val json = Json { ignoreUnknownKeys = true }
 
+    // `evaluateJavascript` nunca propaga um erro de JS de volta pro Kotlin (ver doc da classe) --
+    // sem isto, uma falha silenciosa de carregamento (ex.: sync-engine.js/teleproto não resolvendo
+    // dentro da WebView) trava o app pra sempre sem NENHUM sinal visível. Guarda as últimas mensagens
+    // de console/erro de carregamento pra anexar na mensagem de exceção de timeout -- assim o próprio
+    // app mostra o diagnóstico na tela, sem precisar de `adb logcat`.
+    private val diagnosticos = CopyOnWriteArrayList<String>()
+    private fun registrarDiagnostico(msg: String) {
+        Log.e(TAG, msg)
+        diagnosticos.add(msg)
+        while (diagnosticos.size > MAX_DIAGNOSTICOS) diagnosticos.removeAt(0)
+    }
+
     private val assetLoader = WebViewAssetLoader.Builder()
         .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
         .build()
@@ -67,7 +87,17 @@ class SyncBridge internal constructor(context: Context) {
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                Log.e(TAG, "Falha ao carregar $HOST_URL: ${error.description}")
+                registrarDiagnostico("Falha ao carregar ${request.url}: ${error.description}")
+            }
+        }
+        webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(message: ConsoleMessage): Boolean {
+                if (message.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                    registrarDiagnostico(
+                        "Erro JS: ${message.message()} (${message.sourceId()}:${message.lineNumber()})"
+                    )
+                }
+                return true
             }
         }
         addJavascriptInterface(AndroidSyncInterface(pending), "AndroidSync")
@@ -79,7 +109,13 @@ class SyncBridge internal constructor(context: Context) {
 
     /** Resolve quando bridge.js já terminou de carregar e `window.__spp` já existe. */
     suspend fun aguardarPronto() {
-        pageReady.await()
+        try {
+            withTimeout(TIMEOUT_PAGINA_MS) { pageReady.await() }
+        } catch (e: TimeoutCancellationException) {
+            throw SyncBridgeException(
+                "A página de sincronização não carregou a tempo." + diagnosticoSufixo()
+            )
+        }
     }
 
     /**
@@ -99,8 +135,18 @@ class SyncBridge internal constructor(context: Context) {
         withContext(Dispatchers.Main) {
             webView.evaluateJavascript("window.__spp.$funcaoJs($argumentos);", null)
         }
-        return deferred.await()
+        return try {
+            withTimeout(TIMEOUT_CHAMADA_MS) { deferred.await() }
+        } catch (e: TimeoutCancellationException) {
+            pending.remove(requestId)
+            throw SyncBridgeException(
+                "Sem resposta de \"$funcaoJs\" depois de ${TIMEOUT_CHAMADA_MS / 1000}s." + diagnosticoSufixo()
+            )
+        }
     }
+
+    private fun diagnosticoSufixo(): String =
+        if (diagnosticos.isEmpty()) "" else "\n\nDetalhes técnicos:\n" + diagnosticos.joinToString("\n")
 
     /**
      * PoC da Fase 2 (ver plano): roda mergerPorChaveMaisRecente (sync-engine.js) de ponta a ponta
