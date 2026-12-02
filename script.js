@@ -9577,6 +9577,40 @@ function aguardarChecagemInicialDoDrive(prazoMs) {
     });
 }
 
+// Mesma ideia de aguardarChecagemInicialDoDrive logo acima, agora pro Telegram: antes desta mudança,
+// executarSyncTelegram() só rodava sob demanda (clique manual), por debounce de 20s após uma edição
+// local, ou via push em tempo real já estando conectado -- NUNCA automaticamente no carregamento da
+// página. Na prática isso significava que, mesmo com api_id/api_hash/sessão MTProto ainda salvos e
+// válidos, `telegramConectado` (que só vira true como efeito colateral de uma sincronização bem-
+// sucedida -- ver seção de sincronização com o Telegram) ficava false até o usuário mexer em algo,
+// e a UI (indicador ☁, botões "Conectar"/"Sincronizar agora") ficava presa mostrando "desconectado"
+// -- dando a falsa impressão de ter perdido a sessão a cada recarregamento. Dá uma chance curta pro
+// Telegram sincronizar sozinho ANTES de resetDiario()/verificarGameOver() rodarem, pela MESMA razão
+// já documentada pro Drive (evitar processar dano/game over em cima de dados desatualizados e, ao
+// carimbar o timestamp de salvar(), ganhar a comparação de sincronização seguinte só por
+// coincidência de horário). Resolve na hora se não há credenciais/sessão salvas (nunca conectou
+// nesse navegador) -- zero chamada de rede extra nesse caso, mesma simetria do early-return do
+// Drive. Deliberadamente NÃO leva a 2ª camada de proteção que o Drive tem (re-checar dentro de
+// rodarResetDiarioEGameOverUmaVez caso uma conexão comece DEPOIS do teto) -- ao contrário do Drive,
+// que pode depender de interação humana demorada (escolher conta, dar consentimento), uma
+// sincronização do Telegram já conectado é inteiramente automática, então só excederia esse teto
+// por lentidão pura de rede -- pior caso idêntico ao comportamento de ANTES desta mudança (sempre
+// rodava em cima de dados "frios"), nunca pior que isso.
+const ESPERA_MAXIMA_CHECAGEM_TELEGRAM_INICIAL_MS = 5000; // mesmo critério do Drive, ver constante análoga acima
+function aguardarChecagemInicialDoTelegram(prazoMs) {
+    if (!obterCredenciaisTelegram() || !obterSessaoTelegram()) return Promise.resolve();
+    executarSyncTelegram();
+    return new Promise(resolve => {
+        const prazoFinal = Date.now() + prazoMs;
+        function checar() {
+            if (Date.now() >= prazoFinal) { resolve(); return; }
+            if (!sincronizandoTelegram) { resolve(); return; }
+            setTimeout(checar, 100);
+        }
+        setTimeout(checar, 200); // dá um instante pro executarSyncTelegram() dar o 1º passo
+    });
+}
+
 function aguardarGoogleCarregado(callback, tentativas) {
     tentativas = tentativas || 0;
     if (typeof google !== "undefined" && google.accounts && google.accounts.oauth2) { callback(); return; }
@@ -10153,8 +10187,16 @@ function inicializarAppComSrsItems() {
     // si. Ver aguardarChecagemInicialDoDrive pro motivo (evitar sobrescrever em silêncio o progresso de
     // outro aparelho no Drive) — cobre tanto o caso comum (Drive não conectado ou sem nada mais novo,
     // resolve rápido) quanto o de rede lenta/offline (resolve no máximo em
-    // ESPERA_MAXIMA_CHECAGEM_DRIVE_INICIAL_MS, sem travar o app esperando pra sempre).
-    aguardarChecagemInicialDoDrive(ESPERA_MAXIMA_CHECAGEM_DRIVE_INICIAL_MS).then(() => {
+    // ESPERA_MAXIMA_CHECAGEM_DRIVE_INICIAL_MS, sem travar o app esperando pra sempre). A mesma espera
+    // agora cobre o Telegram também (ver aguardarChecagemInicialDoTelegram) — antes, o Telegram nunca
+    // sincronizava sozinho no carregamento, então essa mesma corrida nunca existia pra ele na prática;
+    // ao fazer o Telegram sincronizar automaticamente no load (corrige a UI ficar presa em
+    // "desconectado" a cada recarregamento mesmo com sessão válida salva), essa mesma garantia passa a
+    // valer igual à do Drive.
+    Promise.all([
+        aguardarChecagemInicialDoDrive(ESPERA_MAXIMA_CHECAGEM_DRIVE_INICIAL_MS),
+        aguardarChecagemInicialDoTelegram(ESPERA_MAXIMA_CHECAGEM_TELEGRAM_INICIAL_MS)
+    ]).then(() => {
         // Um conflito apareceu nesse meio-tempo — deixa o usuário decidir primeiro (banner já visível,
         // ver avisarConflitoSincronizacaoDrive). resetDiario()/verificarGameOver() rodam só depois, via
         // manterVersaoLocalDrive() (se ele escolher ficar com o local) ou nunca (se escolher usar a
