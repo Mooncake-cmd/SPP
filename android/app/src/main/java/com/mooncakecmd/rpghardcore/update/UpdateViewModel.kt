@@ -14,6 +14,10 @@ import kotlinx.coroutines.launch
 sealed interface UpdateState {
     data object Idle : UpdateState
     data object Checking : UpdateState
+    /** Só aparece depois de uma checagem MANUAL (forcar=true) sem nenhuma versão mais nova --
+     * uma checagem automática silenciosa não deve gerar esse aviso (seria ruído toda vez que o
+     * app abre). `versionName` é a versão instalada agora, pra confirmar qual é. */
+    data class JaAtualizado(val versionName: String) : UpdateState
     data class Available(val info: UpdateInfo) : UpdateState
     data class Downloading(val progresso: Float) : UpdateState
     data class ProntoParaInstalar(val apkFile: File, val info: UpdateInfo) : UpdateState
@@ -44,7 +48,11 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
             runCatching { checker.checkForUpdate(BuildConfig.VERSION_CODE) }
                 .onSuccess { info ->
                     prefs.edit().putLong("ultima_checagem", agora).apply()
-                    _state.value = if (info != null) UpdateState.Available(info) else UpdateState.Idle
+                    _state.value = when {
+                        info != null -> UpdateState.Available(info)
+                        forcar -> UpdateState.JaAtualizado(BuildConfig.VERSION_NAME)
+                        else -> UpdateState.Idle
+                    }
                 }
                 .onFailure { e -> _state.value = UpdateState.Erro(e.message ?: "falha ao verificar") }
         }

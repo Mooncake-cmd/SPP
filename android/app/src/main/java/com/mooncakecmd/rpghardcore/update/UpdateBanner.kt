@@ -13,9 +13,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 
 /** Barra persistente não bloqueante (não é dialog) pra avisar de atualização disponível --
  * inspirada na barra "Atualizar o Telegram" no rodapé da lista de chats do Telegram. */
@@ -26,7 +28,25 @@ fun UpdateBanner(
     onDispensarClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    if (state is UpdateState.JaAtualizado) {
+        LaunchedEffect(state) {
+            delay(4000)
+            onDispensarClick()
+        }
+    }
+
     when (state) {
+        is UpdateState.JaAtualizado -> Surface(modifier = modifier.fillMaxWidth(), tonalElevation = 3.dp) {
+            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Você já está na versão mais recente (v${state.versionName}).",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onDispensarClick) { Text("✕") }
+            }
+        }
+
         is UpdateState.Available -> Surface(modifier = modifier.fillMaxWidth(), tonalElevation = 3.dp) {
             Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(

@@ -23,6 +23,7 @@ import com.mooncakecmd.rpghardcore.ui.missions.MissionsScreen
 import com.mooncakecmd.rpghardcore.ui.status.GameOverDialog
 import com.mooncakecmd.rpghardcore.ui.sync.TelegramLoginScreen
 import com.mooncakecmd.rpghardcore.ui.sync.VitalConflictDialog
+import com.mooncakecmd.rpghardcore.ui.sync.WebViewDebugScreen
 import com.mooncakecmd.rpghardcore.update.UpdateBanner
 import com.mooncakecmd.rpghardcore.update.UpdateState
 import com.mooncakecmd.rpghardcore.update.UpdateViewModel
@@ -30,6 +31,7 @@ import com.mooncakecmd.rpghardcore.update.UpdateViewModel
 private const val ROTA_MISSOES = "missoes"
 private const val ROTA_LOGIN = "login"
 private const val ROTA_CONQUISTAS = "conquistas"
+private const val ROTA_DEBUG_WEBVIEW = "debug-webview"
 
 /**
  * Único NavHost do app nesta fase: missões (destino padrão, com Status + Chefões embutidos),
@@ -87,10 +89,17 @@ fun RpgNavHost(navController: NavHostController = rememberNavController()) {
                 )
             }
             composable(ROTA_LOGIN) {
-                TelegramLoginScreen(viewModel = viewModel, onVoltar = { navController.popBackStack() })
+                TelegramLoginScreen(
+                    viewModel = viewModel,
+                    onVoltar = { navController.popBackStack() },
+                    onAbrirDiagnosticoWebView = { navController.navigate(ROTA_DEBUG_WEBVIEW) }
+                )
             }
             composable(ROTA_CONQUISTAS) {
                 AchievementsScreen(conquistas = conquistas, onVoltar = { navController.popBackStack() })
+            }
+            composable(ROTA_DEBUG_WEBVIEW) {
+                WebViewDebugScreen()
             }
         }
 

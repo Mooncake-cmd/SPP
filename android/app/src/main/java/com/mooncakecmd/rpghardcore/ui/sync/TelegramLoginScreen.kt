@@ -37,7 +37,7 @@ private enum class EtapaLogin { CREDENCIAIS, TELEFONE, CODIGO, SENHA, CARREGANDO
  * no localStorage DENTRO da WebView escondida -- ver sync-engine.js/plano §2.4).
  */
 @Composable
-fun TelegramLoginScreen(viewModel: GameViewModel, onVoltar: () -> Unit) {
+fun TelegramLoginScreen(viewModel: GameViewModel, onVoltar: () -> Unit, onAbrirDiagnosticoWebView: () -> Unit) {
     var etapa by remember { mutableStateOf(EtapaLogin.CREDENCIAIS) }
     var erro by remember { mutableStateOf<String?>(null) }
     var apiId by remember { mutableStateOf("") }
@@ -52,7 +52,13 @@ fun TelegramLoginScreen(viewModel: GameViewModel, onVoltar: () -> Unit) {
             modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (erro != null) Text(erro!!, color = MaterialTheme.colorScheme.error)
+            if (erro != null) {
+                Text(erro!!, color = MaterialTheme.colorScheme.error)
+                // Diagnóstico temporário (ver histórico do bug de login travando sem erro visível):
+                // mostra a MESMA página numa WebView visível, pra ver com os próprios olhos o que o
+                // Chromium realmente exibe.
+                TextButton(onClick = onAbrirDiagnosticoWebView) { Text("Ver diagnóstico visual") }
+            }
 
             when (etapa) {
                 EtapaLogin.CREDENCIAIS -> {
