@@ -47,8 +47,10 @@ import androidx.compose.ui.unit.dp
 import com.mooncakecmd.rpghardcore.data.Chefao
 import com.mooncakecmd.rpghardcore.data.Missao
 import com.mooncakecmd.rpghardcore.data.VitalSnapshot
+import com.mooncakecmd.rpghardcore.data.calcularNivel
 import com.mooncakecmd.rpghardcore.data.estaMissaoTravada
 import com.mooncakecmd.rpghardcore.data.formatarDataIsoPtBr
+import com.mooncakecmd.rpghardcore.ui.status.LevelUpDialog
 import com.mooncakecmd.rpghardcore.ui.status.StatusSection
 import kotlinx.coroutines.delay
 import java.time.Instant
@@ -75,6 +77,7 @@ fun MissionsScreen(
     chefoes: List<Chefao>,
     vital: VitalSnapshot,
     danoPrevistoHoje: Int,
+    pontosAcumulados: Long,
     syncEmAndamento: Boolean,
     ultimoErroSync: String?,
     avisoOperacao: String?,
@@ -107,6 +110,17 @@ fun MissionsScreen(
             snackbarHostState.showSnackbar(avisoOperacao)
             onLimparAviso()
         }
+    }
+
+    // `nivelAnterior` no site: comparação só de sessão (nunca persistida) pra saber se o nível
+    // ACABOU de subir, em vez de mostrar o modal toda vez que a tela recompõe. -1 = ainda não
+    // observamos nenhum nível nesta sessão (não dispara modal na primeira composição).
+    var nivelAnterior by rememberSaveable { mutableStateOf(-1) }
+    var nivelParaMostrar by remember { mutableStateOf<Int?>(null) }
+    val nivelAtual = calcularNivel(pontosAcumulados).nivel
+    LaunchedEffect(nivelAtual) {
+        if (nivelAnterior != -1 && nivelAtual > nivelAnterior) nivelParaMostrar = nivelAtual
+        nivelAnterior = nivelAtual
     }
 
     Scaffold(
@@ -144,7 +158,7 @@ fun MissionsScreen(
                 )
             }
             LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                item { StatusSection(vital = vital, danoPrevistoHoje = danoPrevistoHoje) }
+                item { StatusSection(vital = vital, danoPrevistoHoje = danoPrevistoHoje, pontosAcumulados = pontosAcumulados) }
                 item { HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp)) }
                 item { SecaoTitulo("Missões de hoje") }
                 // Agrupa por categoria, preservando a ordem de primeira aparição em `missoes` —
@@ -233,6 +247,9 @@ fun MissionsScreen(
             },
             dismissButton = { TextButton(onClick = { missaoParaExcluir = null }) { Text("Cancelar") } }
         )
+    }
+    nivelParaMostrar?.let { nivel ->
+        LevelUpDialog(novoNivel = nivel, onContinuar = { nivelParaMostrar = null })
     }
     if (mostrarDialogoChefao) {
         ChefaoFormDialog(

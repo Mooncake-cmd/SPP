@@ -17,17 +17,30 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.mooncakecmd.rpghardcore.data.HistoricoDiarioEntry
 import com.mooncakecmd.rpghardcore.data.VitalSnapshot
+import com.mooncakecmd.rpghardcore.data.calcularNivel
 
 /**
  * Status do Jogador -- embutido no topo do MissionsScreen (não é um destino de navegação novo,
- * mesmo critério já usado pros Chefões na Fase 3: o site junta tudo numa `aba-rpg` só). Barra de
- * HP, streak+recorde, dano previsto agregado (`calcularDanoPrevistoHoje`), e os últimos 30 dias
- * como uma lista horizontal simples de cartões -- sem gráfico/Vico nesta fase (ver plano, Fase 4).
+ * mesmo critério já usado pros Chefões na Fase 3: o site junta tudo numa `aba-rpg` só). Nível/XP,
+ * barra de HP, streak+recorde, dano previsto agregado (`calcularDanoPrevistoHoje`), e os últimos
+ * 30 dias como uma lista horizontal simples de cartões -- sem gráfico/Vico nesta fase (ver plano,
+ * Fase 4/7d).
  */
 @Composable
-fun StatusSection(vital: VitalSnapshot, danoPrevistoHoje: Int, modifier: Modifier = Modifier) {
+fun StatusSection(vital: VitalSnapshot, danoPrevistoHoje: Int, pontosAcumulados: Long, modifier: Modifier = Modifier) {
+    val nivelInfo = calcularNivel(pontosAcumulados)
     Column(modifier = modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Status do Jogador", style = MaterialTheme.typography.titleMedium)
+
+        Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+            Text("⭐ Nível ${nivelInfo.nivel}")
+            Text("Faltam ${nivelInfo.faltamParaProximo} XP")
+        }
+        LinearProgressIndicator(
+            progress = { if (nivelInfo.pontosNecessarios > 0) (nivelInfo.restoAtual.toFloat() / nivelInfo.pontosNecessarios).coerceIn(0f, 1f) else 0f },
+            modifier = Modifier.fillMaxWidth()
+        )
+        Text("Total acumulado: $pontosAcumulados XP", style = MaterialTheme.typography.bodySmall)
 
         Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
             Text("❤️ HP")

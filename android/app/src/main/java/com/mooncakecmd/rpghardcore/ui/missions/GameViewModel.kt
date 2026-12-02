@@ -38,6 +38,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     val ultimoErroSync = repo.ultimoErroSync
     val avisoOperacao = repo.avisoOperacao
     val chefaoDerrotado = repo.chefaoDerrotado
+    val pontosAcumulados = repo.pontosAcumulados
 
     init {
         // Equivalente a rodarResetDiarioEGameOverUmaVez() chamado no carregamento do app (ver

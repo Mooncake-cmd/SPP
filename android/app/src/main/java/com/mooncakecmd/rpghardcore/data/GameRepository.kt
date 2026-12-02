@@ -43,6 +43,25 @@ private fun ativoNoDia(missao: Missao, diaSemanaJs: Int): Boolean =
 /** `cursor.getDay()` do site (0=domingo) a partir de um `java.time.DayOfWeek` (1=segunda..7=domingo). */
 private fun LocalDate.diaSemanaJs(): Int = dayOfWeek.value % 7
 
+/** `pontosParaProximoNivel` no site (script.js:447). */
+fun pontosParaProximoNivel(nivel: Int): Long = Math.floor(100 * 1.1.pow(nivel)).toLong()
+
+/** Nível/XP derivados de `pontosAcumulados` -- mesmo algoritmo "em baldes" do site (dentro de
+ * `atualizar()`, script.js:6711-6721): consome o total em fatias de `pontosParaProximoNivel(n)`
+ * crescentes até sobrar um resto menor que a próxima fatia. */
+data class NivelInfo(val nivel: Int, val restoAtual: Long, val faltamParaProximo: Long, val pontosNecessarios: Long)
+
+fun calcularNivel(pontosAcumulados: Long): NivelInfo {
+    var nivel = 0
+    var resto = pontosAcumulados
+    while (resto >= pontosParaProximoNivel(nivel)) {
+        resto -= pontosParaProximoNivel(nivel)
+        nivel++
+    }
+    val necessarios = pontosParaProximoNivel(nivel)
+    return NivelInfo(nivel, resto, (necessarios - resto).coerceAtLeast(0), necessarios)
+}
+
 /** `textoMissaoTravadaAte` no site -- "AAAA-MM-DD" -> "DD/MM/AAAA". */
 fun formatarDataIsoPtBr(iso: String): String {
     val data = LocalDate.parse(iso)
@@ -108,6 +127,12 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
 
     private val _ultimoErroSync = MutableStateFlow<String?>(null)
     val ultimoErroSync: StateFlow<String?> = _ultimoErroSync
+
+    /** `dados.pontosAcumulados` reativo pra UI (nível/XP) -- SharedPreferences não é observável
+     * por si só, mesmo princípio de `_vital`/`atualizarVitalSnapshot`. */
+    private val _pontosAcumulados = MutableStateFlow(stats.pontosAcumulados)
+    val pontosAcumulados: StateFlow<Long> = _pontosAcumulados
+    private fun atualizarPontosSnapshot() { _pontosAcumulados.value = stats.pontosAcumulados }
 
     /** Mensagens transitórias de operações bloqueadas (ex.: tentar editar/excluir/trancar uma
      * missão já travada) -- mesmo espírito dos `alert()` do site, só que via Snackbar na UI. */
@@ -187,6 +212,7 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
         if (missao.feitoHoje) {
             val pontosConcedidos = missao.ultimoValorConcedido ?: missao.pontos
             stats.pontosAcumulados = (stats.pontosAcumulados - pontosConcedidos).coerceAtLeast(0)
+            atualizarPontosSnapshot()
             aplicarDeltaMaestria(missao.atributos, -pontosConcedidos)
             missao.chefaoId?.let { reverterDanoChefao(it, pontosConcedidos) }
         }
@@ -248,6 +274,7 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
             val pontosConcedidos = calcularPontosEscalonados(missao)
             val cura = maxOf(1, ceil(pontosConcedidos / 2.0).toInt())
             stats.pontosAcumulados = (stats.pontosAcumulados + pontosConcedidos).coerceAtLeast(0)
+            atualizarPontosSnapshot()
             aplicarDeltaMaestria(missao.atributos, pontosConcedidos)
             vitalPrefs.hp = (vitalPrefs.hp + cura).coerceAtMost(vitalPrefs.maxHp)
             missao.chefaoId?.let { aplicarDanoChefao(it, pontosConcedidos) }
@@ -262,6 +289,7 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
             val pontosDevolver = missao.ultimoValorConcedido ?: missao.pontos
             val cura = maxOf(1, ceil(pontosDevolver / 2.0).toInt())
             stats.pontosAcumulados = (stats.pontosAcumulados - pontosDevolver).coerceAtLeast(0)
+            atualizarPontosSnapshot()
             missao.chefaoId?.let { reverterDanoChefao(it, pontosDevolver) }
             val novoHp = vitalPrefs.hp - cura
             if (novoHp <= 0) {
@@ -400,6 +428,7 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
             aplicarChefoesSincronizados(resultado.chefoesContentFinal, resultado.danoChefoesFinal)
             stats.pontosAcumulados = resultado.pontosFinal
             stats.maestriaAcumulada = resultado.maestriaFinal
+            atualizarPontosSnapshot()
             if (resultado.novasConquistas.isNotEmpty()) {
                 conquistaDao.inserirTodas(resultado.novasConquistas.map { Conquista(it.id, it.titulo, it.tipo, it.dataConclusao, it.passos) })
             }
@@ -450,6 +479,7 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
         conquistaDao.limparTodas()
         stats.pontosAcumulados = 0
         stats.maestriaAcumulada = emptyMap()
+        atualizarPontosSnapshot()
         vitalPrefs.resetar()
         atualizarVitalSnapshot()
         _gameOver.value = false
