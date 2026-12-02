@@ -548,21 +548,32 @@ function alternarItem(index, marcado) {
         const cura = Math.ceil(pontosConcedidos / 2) || 1;
 
         dados.pontosAcumulados += pontosConcedidos;
+        const hpAntesDaCura = dados.hp;
         dados.hp += cura; if (dados.hp > dados.maxHp) dados.hp = dados.maxHp;
         listaAtributos.forEach(attr => { dados.maestriaAcumulada[attr] = (dados.maestriaAcumulada[attr] || 0) + 1; });
-        if (item.chefaoId) aplicarDanoChefao(item.chefaoId, pontosConcedidos);
+        const danoChefaoAplicado = item.chefaoId ? aplicarDanoChefao(item.chefaoId, pontosConcedidos) : 0;
 
         item.ultimoValorConcedido = pontosConcedidos;
+        // NOVO: guarda a cura/dano REALMENTE aplicados (podem ser menores que `cura`/`pontosConcedidos`
+        // se a vida já estava no máximo ou o chefão já estava quase morto) -- desmarcar precisa desfazer
+        // exatamente isso, nunca o valor nominal. Bug real reportado: vida cheia, marcar uma missão (sem
+        // efeito algum, a cura toda é descartada pelo teto do HP) e depois desmarcar causava dano de
+        // verdade, porque a reversão subtraía a cura NOMINAL inteira em vez da cura que de fato ocorreu
+        // (zero, nesse caso) -- o mesmo valia pro HP de um chefão quase morto, que "revivia" com HP
+        // inventado do nada ao desfazer a missão que o derrotou.
+        item.ultimaCuraAplicada = dados.hp - hpAntesDaCura;
+        item.ultimoDanoChefaoAplicado = danoChefaoAplicado;
         item.diasAntesDoUltimoCompleto = diasAntes;
         item.diasSeguidosIncompleta = 0; // volta a valer o normal a partir de agora
     } else if (!marcado && item.feito) {
         const pontosDevolver = item.ultimoValorConcedido !== undefined ? item.ultimoValorConcedido : (parseInt(item.pontos) || 0);
-        const cura = Math.ceil(pontosDevolver / 2) || 1;
+        const cura = item.ultimaCuraAplicada !== undefined ? item.ultimaCuraAplicada : (Math.ceil(pontosDevolver / 2) || 1);
+        const danoChefaoDevolver = item.ultimoDanoChefaoAplicado !== undefined ? item.ultimoDanoChefaoAplicado : pontosDevolver;
         dados.pontosAcumulados = Math.max(0, dados.pontosAcumulados - pontosDevolver);
         dados.hp -= cura;
         // NOVO: reverte o dano no chefão ANTES do early-return de game over abaixo — senão desmarcar
         // uma missão que também zera o HP do jogador nunca chegaria a devolver o HP do chefão.
-        if (item.chefaoId) reverterDanoChefao(item.chefaoId, pontosDevolver);
+        if (item.chefaoId) reverterDanoChefao(item.chefaoId, danoChefaoDevolver);
         if (dados.hp <= 0) { dados.hp = 0; item.feito = marcado; salvar(); verificarGameOver(); return; }
         listaAtributos.forEach(attr => { if (dados.maestriaAcumulada[attr]) dados.maestriaAcumulada[attr] = Math.max(0, dados.maestriaAcumulada[attr] - 1); });
         if (item.diasAntesDoUltimoCompleto !== undefined) item.diasSeguidosIncompleta = item.diasAntesDoUltimoCompleto; // restaura o atraso que havia antes
@@ -602,7 +613,11 @@ function removerItem(index) {
             dados.pontosAcumulados -= pontosConcedidos;
             let lista = item.atributos.split(',');
             lista.forEach(a => { if(dados.maestriaAcumulada[a.trim()]) dados.maestriaAcumulada[a.trim()] -= 1; });
-            if (item.chefaoId) reverterDanoChefao(item.chefaoId, pontosConcedidos); // não deixa dano "preso" num chefão por causa de uma missão excluída
+            // NOVO: reverte o dano REALMENTE aplicado no chefão (ver alternarItem), não o pontosConcedidos
+            // nominal -- senão excluir uma missão que deu o golpe final num chefão quase morto "revivia"
+            // ele com HP inventado do nada, igual ao bug corrigido em alternarItem.
+            const danoChefaoDevolver = item.ultimoDanoChefaoAplicado !== undefined ? item.ultimoDanoChefaoAplicado : pontosConcedidos;
+            if (item.chefaoId) reverterDanoChefao(item.chefaoId, danoChefaoDevolver); // não deixa dano "preso" num chefão por causa de uma missão excluída
         }
         dados.itens.splice(index, 1); salvar();
     }
@@ -642,10 +657,13 @@ function removerChefao(id) {
 // Aplica dano a um chefão ATIVO (chamado quando uma missão ligada a ele é concluída). Um chefão já
 // selado está fora de combate e não recebe dano. Ao zerar o HP: vira "selado", agenda o respawn pra
 // DIAS_RESPAWN_CHEFAO dias à frente, registra a conquista (sem XP — a derrota em si já é o marco) e
-// mostra o modal de vitória.
+// mostra o modal de vitória. Devolve o dano REALMENTE aplicado (pode ser menor que `dano` se o chefão
+// já estava quase morto) -- quem chama precisa guardar esse valor pra reverter exatamente isso depois
+// (ver alternarItem/removerItem), não o `dano` nominal.
 function aplicarDanoChefao(chefaoId, dano) {
     const chefao = dados.chefoes.find(c => c.id === chefaoId);
-    if (!chefao || chefao.estado !== "ativo") return;
+    if (!chefao || chefao.estado !== "ativo") return 0;
+    const hpAntes = chefao.hp;
     chefao.hp = Math.max(0, chefao.hp - dano);
     if (chefao.hp === 0) {
         chefao.estado = "selado";
@@ -654,6 +672,7 @@ function aplicarDanoChefao(chefaoId, dano) {
         dados.historicoConquistas.unshift({ id: Date.now(), titulo: chefao.nome, tipo: "Chefão", dataConclusao: new Date().toLocaleDateString(), passos: [] });
         mostrarModalBossDerrotado(chefao);
     }
+    return hpAntes - chefao.hp;
 }
 
 // Reverte o dano de uma missão desfeita/excluída. Se isso trouxer um chefão selado de volta a HP > 0,
