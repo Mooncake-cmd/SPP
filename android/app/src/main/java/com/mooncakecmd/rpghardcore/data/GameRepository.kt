@@ -1,6 +1,7 @@
 package com.mooncakecmd.rpghardcore.data
 
 import android.content.Context
+import android.util.Log
 import com.mooncakecmd.rpghardcore.syncbridge.SyncBridge
 import com.mooncakecmd.rpghardcore.syncbridge.model.CategoriasLocaisPayload
 import com.mooncakecmd.rpghardcore.syncbridge.model.ChefaoSyncPayload
@@ -191,7 +192,18 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
      */
     suspend fun rodarResetDiarioEGameOverUmaVez() {
         if (resetDiarioEGameOverJaRodaram || _syncEmAndamento.value) return
-        val conflitoPendente = syncBridge.conflitoVitalPendente()
+        // Chamado automaticamente (init + toda retomada em primeiro plano, ver GameViewModel/
+        // NavGraph), SEM try/catch do lado de quem chama -- uma falha da WebView (ex.: bridge.js
+        // não carregando) não pode derrubar o app sozinha aqui. Se a checagem falhar, tratamos
+        // como "não sei se há conflito": não roda o reset agora (mesma cautela seria aplicada se
+        // houvesse um conflito de verdade), mas também não marca `resetDiarioEGameOverJaRodaram`,
+        // pra tentar de novo na próxima retomada/abertura.
+        val conflitoPendente = try {
+            syncBridge.conflitoVitalPendente()
+        } catch (e: Exception) {
+            Log.e("GameRepository", "Falha ao checar conflito de HP/streak pendente", e)
+            return
+        }
         if (conflitoPendente != null) {
             _vitalConflict.value = conflitoPendente
             return
@@ -312,7 +324,12 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
      * ficam FORA do `mutex.withLock` de propósito (Mutex não é reentrante).
      */
     suspend fun resolverConflitoVital(escolha: String) {
-        val resultado = syncBridge.resolverConflitoVital(escolha)
+        val resultado = try {
+            syncBridge.resolverConflitoVital(escolha)
+        } catch (e: Exception) {
+            _ultimoErroSync.value = e.message ?: "Falha ao resolver conflito de HP/streak."
+            return
+        }
         val vencedor = resultado.vencedor ?: return
         mutex.withLock {
             aplicarVitalFinal(vencedor)
