@@ -53,6 +53,7 @@ import com.mooncakecmd.rpghardcore.data.calcularNivel
 import com.mooncakecmd.rpghardcore.data.calcularPontosEscalonados
 import com.mooncakecmd.rpghardcore.data.estaMissaoTravada
 import com.mooncakecmd.rpghardcore.data.formatarDataIsoPtBr
+import com.mooncakecmd.rpghardcore.ui.status.ConfirmacaoPerigosaDialog
 import com.mooncakecmd.rpghardcore.ui.status.LevelUpDialog
 import com.mooncakecmd.rpghardcore.ui.status.StatusSection
 import kotlinx.coroutines.delay
@@ -103,10 +104,13 @@ fun MissionsScreen(
     onSincronizar: () -> Unit,
     onAbrirLogin: () -> Unit,
     onAbrirConquistas: () -> Unit,
-    onVerificarAtualizacao: () -> Unit
+    onVerificarAtualizacao: () -> Unit,
+    onResetarTudo: () -> Unit
 ) {
     var mostrarDialogoMissao by rememberSaveable { mutableStateOf(false) }
     var mostrarDialogoChefao by rememberSaveable { mutableStateOf(false) }
+    var menuOpcoesAberto by remember { mutableStateOf(false) }
+    var mostrarConfirmacaoResetTotal by remember { mutableStateOf(false) }
     var missaoEmEdicao by remember { mutableStateOf<Missao?>(null) }
     var missaoParaTrancar by remember { mutableStateOf<Missao?>(null) }
     var missaoParaExcluir by remember { mutableStateOf<Missao?>(null) }
@@ -153,6 +157,13 @@ fun MissionsScreen(
                     TextButton(onClick = onAbrirConquistas) { Text("🏆") }
                     TextButton(onClick = onAbrirLogin) { Text("Telegram") }
                     IconButton(onClick = onVerificarAtualizacao) { Text("⟳") }
+                    IconButton(onClick = { menuOpcoesAberto = true }) { Text("⋮") }
+                    DropdownMenu(expanded = menuOpcoesAberto, onDismissRequest = { menuOpcoesAberto = false }) {
+                        DropdownMenuItem(
+                            text = { Text("🗑️ Resetar tudo") },
+                            onClick = { menuOpcoesAberto = false; mostrarConfirmacaoResetTotal = true }
+                        )
+                    }
                 }
             )
         },
@@ -333,6 +344,14 @@ fun MissionsScreen(
                 Button(onClick = { onRemoverRecompensa(recompensa.id); recompensaParaExcluir = null }) { Text("Remover") }
             },
             dismissButton = { TextButton(onClick = { recompensaParaExcluir = null }) { Text("Cancelar") } }
+        )
+    }
+    if (mostrarConfirmacaoResetTotal) {
+        ConfirmacaoPerigosaDialog(
+            titulo = "Resetar tudo",
+            mensagem = "Isso vai apagar TODOS os seus dados do RPG (missões, chefões, recompensas, conquistas, HP/streak/XP). Essa ação não pode ser desfeita. Digite CONFIRMAR pra prosseguir.",
+            onConfirmar = { mostrarConfirmacaoResetTotal = false; onResetarTudo() },
+            onCancelar = { mostrarConfirmacaoResetTotal = false }
         )
     }
 }

@@ -558,6 +558,26 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
         resetDiarioEGameOverJaRodaram = false
     }
 
+    /** "Resetar Tudo" no site (`confirmarResetTotal`, script.js:490-496) -- diferente de
+     * `confirmarGameOver`: apaga TUDO, inclusive as missões (o site simplesmente descarta
+     * `localStorage["dados"]` inteiro e deixa a inicialização recriar os padrões -- aqui o
+     * equivalente é limpar as 4 tabelas por completo). Disparado manualmente pelo usuário a
+     * qualquer momento (não precisa de HP zerado), com a mesma confirmação "digite CONFIRMAR". */
+    suspend fun resetarTudo() = mutex.withLock {
+        missaoDao.listarTodas().forEach { missaoDao.remover(it.id) }
+        chefaoDao.limparTodos()
+        conquistaDao.limparTodas()
+        recompensaDao.listarTodas().forEach { recompensaDao.remover(it.id) }
+        stats.pontosAcumulados = 0
+        stats.maestriaAcumulada = emptyMap()
+        atualizarPontosSnapshot()
+        atualizarMaestriaSnapshot()
+        vitalPrefs.resetar()
+        atualizarVitalSnapshot()
+        _gameOver.value = false
+        resetDiarioEGameOverJaRodaram = false
+    }
+
     private fun aplicarVitalFinal(elemento: JsonElement) {
         val vitalFinal = json.decodeFromJsonElement<VitalPayload>(elemento)
         vitalPrefs.hp = vitalFinal.hp

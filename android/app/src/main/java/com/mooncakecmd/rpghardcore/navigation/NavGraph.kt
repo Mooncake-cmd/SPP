@@ -104,7 +104,8 @@ fun RpgNavHost(navController: NavHostController = rememberNavController()) {
                     onSincronizar = viewModel::sincronizar,
                     onAbrirLogin = { navController.navigate(ROTA_LOGIN) },
                     onAbrirConquistas = { navController.navigate(ROTA_CONQUISTAS) },
-                    onVerificarAtualizacao = { updateViewModel.verificarAtualizacao(forcar = true) }
+                    onVerificarAtualizacao = { updateViewModel.verificarAtualizacao(forcar = true) },
+                    onResetarTudo = viewModel::resetarTudo
                 )
             }
             composable(ROTA_LOGIN) {

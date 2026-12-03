@@ -135,6 +135,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repo.confirmarGameOver() }
     }
 
+    fun resetarTudo() {
+        viewModelScope.launch { repo.resetarTudo() }
+    }
+
     suspend fun estadoLogin(): EstadoLoginTelegram = bridge.estadoLogin()
     suspend fun salvarCredenciais(apiId: Int, apiHash: String) = bridge.salvarCredenciais(apiId, apiHash)
     suspend fun loginEnviarCodigo(telefone: String): EnviarCodigoResult = bridge.loginEnviarCodigo(telefone)
