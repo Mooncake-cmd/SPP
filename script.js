@@ -563,19 +563,25 @@ function alternarItem(index, marcado) {
         // inventado do nada ao desfazer a missão que o derrotou.
         item.ultimaCuraAplicada = dados.hp - hpAntesDaCura;
         item.ultimoDanoChefaoAplicado = danoChefaoAplicado;
+        // NOVO: guarda os atributos CREDITADOS agora (não só os atuais) -- se a missão for editada
+        // depois (atributo trocado), desmarcar/excluir precisa reverter o atributo de verdade
+        // creditado, senão o atributo antigo fica com ponto "preso" pra sempre e o novo é
+        // descontado sem nunca ter sido creditado (bug real reportado pelo usuário).
+        item.ultimosAtributosCreditados = listaAtributos;
         item.diasAntesDoUltimoCompleto = diasAntes;
         item.diasSeguidosIncompleta = 0; // volta a valer o normal a partir de agora
     } else if (!marcado && item.feito) {
         const pontosDevolver = item.ultimoValorConcedido !== undefined ? item.ultimoValorConcedido : (parseInt(item.pontos) || 0);
         const cura = item.ultimaCuraAplicada !== undefined ? item.ultimaCuraAplicada : (Math.ceil(pontosDevolver / 2) || 1);
         const danoChefaoDevolver = item.ultimoDanoChefaoAplicado !== undefined ? item.ultimoDanoChefaoAplicado : pontosDevolver;
+        const atributosParaReverter = item.ultimosAtributosCreditados !== undefined ? item.ultimosAtributosCreditados : listaAtributos;
         dados.pontosAcumulados = Math.max(0, dados.pontosAcumulados - pontosDevolver);
         dados.hp -= cura;
         // NOVO: reverte o dano no chefão ANTES do early-return de game over abaixo — senão desmarcar
         // uma missão que também zera o HP do jogador nunca chegaria a devolver o HP do chefão.
         if (item.chefaoId) reverterDanoChefao(item.chefaoId, danoChefaoDevolver);
         if (dados.hp <= 0) { dados.hp = 0; item.feito = marcado; salvar(); verificarGameOver(); return; }
-        listaAtributos.forEach(attr => { if (dados.maestriaAcumulada[attr]) dados.maestriaAcumulada[attr] = Math.max(0, dados.maestriaAcumulada[attr] - 1); });
+        atributosParaReverter.forEach(attr => { if (dados.maestriaAcumulada[attr]) dados.maestriaAcumulada[attr] = Math.max(0, dados.maestriaAcumulada[attr] - 1); });
         if (item.diasAntesDoUltimoCompleto !== undefined) item.diasSeguidosIncompleta = item.diasAntesDoUltimoCompleto; // restaura o atraso que havia antes
     }
     item.feito = marcado; salvar();
@@ -611,8 +617,10 @@ function removerItem(index) {
         if (item.feito) {
             const pontosConcedidos = item.ultimoValorConcedido !== undefined ? item.ultimoValorConcedido : (parseInt(item.pontos) || 0);
             dados.pontosAcumulados -= pontosConcedidos;
-            let lista = item.atributos.split(',');
-            lista.forEach(a => { if(dados.maestriaAcumulada[a.trim()]) dados.maestriaAcumulada[a.trim()] -= 1; });
+            // Usa os atributos CREDITADOS na conclusão, não os atuais (ver alternarItem) -- senão
+            // excluir uma missão editada depois de concluída desconta o atributo errado.
+            const lista = item.ultimosAtributosCreditados !== undefined ? item.ultimosAtributosCreditados : item.atributos.split(',').map(a => a.trim());
+            lista.forEach(a => { if(dados.maestriaAcumulada[a]) dados.maestriaAcumulada[a] -= 1; });
             // NOVO: reverte o dano REALMENTE aplicado no chefão (ver alternarItem), não o pontosConcedidos
             // nominal -- senão excluir uma missão que deu o golpe final num chefão quase morto "revivia"
             // ele com HP inventado do nada, igual ao bug corrigido em alternarItem.
@@ -8313,7 +8321,11 @@ const ARQUIVO_PROGRESSO_TELEGRAM = "spp-progresso.json";
 // --- (cada aparelho tem o seu próprio ciclo de resetDiario -- ver missaoConcluidaNoDia) e NUNCA devem
 // --- ser lidos de outro aparelho nem mandados pro Telegram (bug em potencial pego na revisão: sem
 // --- esse filtro explícito, o merge genérico espalharia esses campos no documento sincronizado). ---
-const CAMPOS_CONTEUDO_ITEM_SYNC = ["descricao", "pontos", "atributos", "categoria", "recorrencia", "chefaoId"];
+// "travadaAte" entrou aqui pra corrigir um bug real reportado pelo usuário: trancar uma missão num
+// aparelho não bloqueava editar/excluir ela nos outros -- cada aparelho só respeitava a própria
+// trava local. Sincronizar esse campo como qualquer outro conteúdo (mesmo mecanismo de "mais
+// recente vence") resolve isso sem precisar de nenhuma lógica nova de merge.
+const CAMPOS_CONTEUDO_ITEM_SYNC = ["descricao", "pontos", "atributos", "categoria", "recorrencia", "chefaoId", "travadaAte"];
 function itemParaSync(item) {
     return { id: item.id, feitoEm: item.feitoEm || {}, ...selecionarCampos(item, CAMPOS_CONTEUDO_ITEM_SYNC) };
 }
