@@ -29,7 +29,15 @@ private val MIGRATION_3_4 = object : Migration(3, 4) {
     }
 }
 
-@Database(entities = [Missao::class, Chefao::class, Conquista::class, Recompensa::class], version = 4, exportSchema = false)
+// v4 -> v5 (Fase 7f): Missao.ultimaCuraAplicada -- corrige perda de HP ao desmarcar uma missão
+// concluída com vida cheia (ver GameRepository.alternarMissao).
+private val MIGRATION_4_5 = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE missoes ADD COLUMN ultimaCuraAplicada INTEGER")
+    }
+}
+
+@Database(entities = [Missao::class, Chefao::class, Conquista::class, Recompensa::class], version = 5, exportSchema = false)
 @TypeConverters(Converters::class)
 abstract class RpgDatabase : RoomDatabase() {
     abstract fun missaoDao(): MissaoDao
@@ -43,7 +51,7 @@ abstract class RpgDatabase : RoomDatabase() {
         fun get(context: Context): RpgDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(context.applicationContext, RpgDatabase::class.java, "rpg_hardcore.db")
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { instance = it }

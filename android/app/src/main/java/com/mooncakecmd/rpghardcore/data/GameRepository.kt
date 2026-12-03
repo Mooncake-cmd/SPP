@@ -32,9 +32,15 @@ private const val MAX_DIAS_RESET_DIARIO = 3650 // mesmo limite de segurança de 
 
 private fun hojeIso(): String = LocalDate.now().toString() // "AAAA-MM-DD", mesmo formato do site
 
-/** Math.round(pontos * 1.2^diasSeguidosIncompleta) -- calcularPontosEscalonados no site. */
-private fun calcularPontosEscalonados(missao: Missao): Int =
+/** Math.round(pontos * 1.2^diasSeguidosIncompleta) -- calcularPontosEscalonados no site. Pública
+ * (não `private`) pra UI reaproveitar no texto "X XP / +Y HP" de cada missão (ver LinhaMissao). */
+fun calcularPontosEscalonados(missao: Missao): Int =
     Math.round(missao.pontos * 1.2.pow(missao.diasSeguidosIncompleta)).toInt()
+
+/** `Math.ceil(pontosEfetivos/2) || 1` no site -- cura concedida ao concluir uma missão, a partir
+ * dos pontos JÁ escalonados. Pública pela mesma razão de `calcularPontosEscalonados`. */
+fun calcularCuraDaMissao(missao: Missao): Int =
+    maxOf(1, ceil(calcularPontosEscalonados(missao) / 2.0).toInt())
 
 /** `!recorrencia || tipo==='diaria' || (tipo==='semanal' && diaSemana===dia)` no site -- aqui
  * `recorrenciaTipo` sempre tem um valor (default "diaria"), então só o caso "semanal" precisa de
@@ -312,9 +318,15 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
     /**
      * Concluir/desmarcar uma missão hoje -- porta `alternarItem` do site: concede (ou reverte) XP
      * ESCALONADO (`calcularPontosEscalonados`, usa `diasSeguidosIncompleta` ATUAL), cura (ou
-     * desfaz a cura) `max(1, ceil(pontosConcedidos/2))` de HP, e aplica/reverte dano ao chefão
-     * vinculado. Se desmarcar zerar o HP no caminho, pula a reversão de maestria/
-     * diasSeguidosIncompleta -- mesma ordem de execução do site.
+     * desfaz a cura) de HP, e aplica/reverte dano ao chefão vinculado. Se desmarcar zerar o HP no
+     * caminho, pula a reversão de maestria/diasSeguidosIncompleta -- mesma ordem de execução do
+     * site.
+     *
+     * Correção de um bug real (idêntico ao site -- script.js:564/572, não corrigido lá ainda):
+     * concluir com `hp` perto/no máximo aplica menos cura que a teórica por causa do clamp em
+     * `maxHp`, mas desmarcar descontava a cura TEÓRICA inteira -- perda de HP sem nunca ter
+     * ganhado. Agora `ultimaCuraAplicada` grava o delta REAL (pós-clamp) na hora de concluir, e
+     * desmarcar desfaz exatamente esse valor, não um recálculo teórico.
      */
     suspend fun alternarMissao(missao: Missao) = mutex.withLock {
         val concluindoAgora = !missao.feitoHoje
@@ -324,26 +336,29 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
         if (concluindoAgora) {
             val diasAntes = missao.diasSeguidosIncompleta
             val pontosConcedidos = calcularPontosEscalonados(missao)
-            val cura = maxOf(1, ceil(pontosConcedidos / 2.0).toInt())
+            val cura = calcularCuraDaMissao(missao)
             stats.pontosAcumulados = (stats.pontosAcumulados + pontosConcedidos).coerceAtLeast(0)
             atualizarPontosSnapshot()
             aplicarDeltaMaestria(missao.atributos, pontosConcedidos)
-            vitalPrefs.hp = (vitalPrefs.hp + cura).coerceAtMost(vitalPrefs.maxHp)
+            val hpAntes = vitalPrefs.hp
+            vitalPrefs.hp = (hpAntes + cura).coerceAtMost(vitalPrefs.maxHp)
+            val curaRealAplicada = vitalPrefs.hp - hpAntes
             missao.chefaoId?.let { aplicarDanoChefao(it, pontosConcedidos) }
             missaoDao.upsert(
                 missao.copy(
                     feitoHoje = true, feitoEm = feitoEmAtualizado, diasSeguidosIncompleta = 0,
-                    ultimoValorConcedido = pontosConcedidos, diasAntesDoUltimoCompleto = diasAntes
+                    ultimoValorConcedido = pontosConcedidos, diasAntesDoUltimoCompleto = diasAntes,
+                    ultimaCuraAplicada = curaRealAplicada
                 )
             )
             atualizarVitalSnapshot()
         } else {
             val pontosDevolver = missao.ultimoValorConcedido ?: missao.pontos
-            val cura = maxOf(1, ceil(pontosDevolver / 2.0).toInt())
+            val curaDevolver = missao.ultimaCuraAplicada ?: calcularCuraDaMissao(missao)
             stats.pontosAcumulados = (stats.pontosAcumulados - pontosDevolver).coerceAtLeast(0)
             atualizarPontosSnapshot()
             missao.chefaoId?.let { reverterDanoChefao(it, pontosDevolver) }
-            val novoHp = vitalPrefs.hp - cura
+            val novoHp = vitalPrefs.hp - curaDevolver
             if (novoHp <= 0) {
                 vitalPrefs.hp = 0
                 missaoDao.upsert(missao.copy(feitoHoje = false, feitoEm = feitoEmAtualizado))
@@ -674,6 +689,7 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
                     diasSeguidosIncompleta = existente?.diasSeguidosIncompleta ?: 0,
                     ultimoValorConcedido = existente?.ultimoValorConcedido,
                     diasAntesDoUltimoCompleto = existente?.diasAntesDoUltimoCompleto,
+                    ultimaCuraAplicada = existente?.ultimaCuraAplicada,
                     // travadaAte é local-only (não vem do sync) -- preservar o que já havia, senão
                     // uma sincronização destravaria silenciosamente qualquer missão trancada.
                     travadaAte = existente?.travadaAte

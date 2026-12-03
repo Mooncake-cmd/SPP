@@ -48,7 +48,9 @@ import com.mooncakecmd.rpghardcore.data.Chefao
 import com.mooncakecmd.rpghardcore.data.Missao
 import com.mooncakecmd.rpghardcore.data.Recompensa
 import com.mooncakecmd.rpghardcore.data.VitalSnapshot
+import com.mooncakecmd.rpghardcore.data.calcularCuraDaMissao
 import com.mooncakecmd.rpghardcore.data.calcularNivel
+import com.mooncakecmd.rpghardcore.data.calcularPontosEscalonados
 import com.mooncakecmd.rpghardcore.data.estaMissaoTravada
 import com.mooncakecmd.rpghardcore.data.formatarDataIsoPtBr
 import com.mooncakecmd.rpghardcore.ui.status.LevelUpDialog
@@ -358,7 +360,15 @@ private fun LinhaMissao(
         Column(modifier = Modifier.weight(1f)) {
             Text(missao.descricao)
             val sufixoChefao = if (chefaoVinculado != null) " · vs ${chefaoVinculado.nome}" else ""
-            Text("${missao.pontos} XP$sufixoChefao", style = MaterialTheme.typography.bodySmall)
+            // "{pontos} XP / +{cura} HP", ou "{pontos} (hoje: {efetivos} XP) / +{cura} HP" quando
+            // atrasada -- mesmo formato da coluna "Pts / ❤️ Cura" do site (script.js:6570-6577).
+            val cura = calcularCuraDaMissao(missao)
+            val textoPontos = if (missao.diasSeguidosIncompleta > 0) {
+                "${missao.pontos} (hoje: ${calcularPontosEscalonados(missao)} XP)"
+            } else {
+                "${missao.pontos} XP"
+            }
+            Text("$textoPontos / +$cura HP$sufixoChefao", style = MaterialTheme.typography.bodySmall)
             if (missao.diasSeguidosIncompleta > 0) {
                 Text(
                     "🔥 ${missao.diasSeguidosIncompleta}x atrasada",
@@ -445,7 +455,7 @@ private fun MissaoFormDialog(
                 OutlinedTextField(descricao, { descricao = it }, label = { Text("Descrição") }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(pontosTexto, { pontosTexto = it.filter(Char::isDigit) }, label = { Text("Pontos (XP)") }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(atributosTexto, { atributosTexto = it }, label = { Text("Atributos (separados por vírgula)") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(categoria, { categoria = it }, label = { Text("Categoria") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(categoria, { categoria = it }, label = { Text("Categoria (opcional, vira \"Geral\")") }, modifier = Modifier.fillMaxWidth())
 
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("Recorrência:", style = MaterialTheme.typography.bodySmall)
@@ -491,11 +501,14 @@ private fun MissaoFormDialog(
         },
         confirmButton = {
             Button(
-                enabled = descricao.isNotBlank() && categoria.isNotBlank(),
+                enabled = descricao.isNotBlank(),
                 onClick = {
                     val atributos = atributosTexto.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                    // Categoria é opcional -- igual ao site (adicionarItem, script.js:531-544): se
+                    // ficar vazia, vai pra "Geral" no próprio momento de salvar, não só na hora de
+                    // agrupar/exibir.
                     onConfirmar(
-                        descricao, pontosTexto.toIntOrNull() ?: 10, atributos, categoria,
+                        descricao, pontosTexto.toIntOrNull() ?: 10, atributos, categoria.trim().ifBlank { "Geral" },
                         if (semanal) "semanal" else "diaria", if (semanal) diaSemanaIndex else null,
                         chefaoSelecionado?.id
                     )

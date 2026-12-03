@@ -64,6 +64,20 @@ fun StatusSection(
 
         Text("📊 Radar de Atributos", style = MaterialTheme.typography.labelLarge)
         RadarMaestriaChart(maestria = maestriaAcumulada, modifier = Modifier.fillMaxWidth())
+        // O site só mostra o valor exato ao tocar num vértice (tooltip do Chart.js) -- o Canvas
+        // nativo do radar não replica isso, então a lista abaixo deixa os números sempre visíveis
+        // (mais acessível que o próprio site nesse ponto específico).
+        val maestriaOrdenada = maestriaAcumulada.filter { it.value > 0 }.entries.sortedByDescending { it.value }
+        if (maestriaOrdenada.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                for ((atributo, valor) in maestriaOrdenada) {
+                    Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                        Text(atributo, style = MaterialTheme.typography.bodySmall)
+                        Text("$valor", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
 
         if (vital.historicoDiario.isNotEmpty()) {
             Text("Histórico (últimos ${vital.historicoDiario.size} dias)", style = MaterialTheme.typography.labelLarge)

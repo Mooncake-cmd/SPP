@@ -41,6 +41,12 @@ data class Missao(
      * mesmo princípio de ultimoValorConcedido/diasAntesDoUltimoCompleto em alternarItem (script.js). */
     val ultimoValorConcedido: Int? = null,
     val diasAntesDoUltimoCompleto: Int? = null,
+    /** Quanto de HP foi REALMENTE aplicado na última marcação (após o clamp em maxHp -- pode ser
+     * menor que a cura teórica, ou até 0, se já estava perto/no máximo). Local-only. Sem isso,
+     * desmarcar uma missão concluída com vida cheia descontava a cura TEÓRICA inteira, fazendo o
+     * jogador perder HP de verdade por um ganho que nunca aconteceu (bug real, idêntico ao site --
+     * ver GameRepository.alternarMissao). */
+    val ultimaCuraAplicada: Int? = null,
     /** "Trancar" uma missão por N dias (data ISO até quando fica travada). Local-only -- confirmado
      * por leitura direta de sync-engine.js que `CAMPOS_CONTEUDO_ITEM_SYNC` NÃO inclui `travadaAte`,
      * ou seja, é por-dispositivo, igual ao site (`item.travadaAte`, script.js). Enquanto travada,
