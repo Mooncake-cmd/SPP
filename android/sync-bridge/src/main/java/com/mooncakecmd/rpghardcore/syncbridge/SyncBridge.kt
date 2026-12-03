@@ -64,7 +64,15 @@ private const val MAX_DIAGNOSTICOS = 10
 class SyncBridge internal constructor(context: Context) {
     private val pending = ConcurrentHashMap<String, CompletableDeferred<String>>()
     private val pageReady = CompletableDeferred<Unit>()
-    private val json = Json { ignoreUnknownKeys = true }
+    // isLenient: o lado JS (script.js/sync-engine.js) não distingue number de string pra campos de
+    // id -- `item.id` é um Number pra missões novas (Date.now()) mas uma String composta pra
+    // missões/recompensas antigas migradas antes do campo `id` existir (script.js:118-124, "ts_idx_
+    // random"). `JSON.stringify` serializa isso ora como `"id":123` (sem aspas), ora como
+    // `"id":"123_0_456"` (com aspas) -- o mesmo campo Kotlin (`String`) precisa aceitar os dois.
+    // Sem lenient, kotlinx.serialization exige aspas pra todo campo String e quebra a
+    // desserialização INTEIRA do resultado assim que topa com um id numérico puro (bug real
+    // reportado pelo usuário logo depois da Fase 7h corrigir o caso oposto).
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
     // `evaluateJavascript` nunca propaga um erro de JS de volta pro Kotlin (ver doc da classe) --
     // sem isto, uma falha silenciosa de carregamento (ex.: sync-engine.js/teleproto não resolvendo
