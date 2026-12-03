@@ -496,7 +496,11 @@ export function mergerSrsItems(mapaA, mapaB) {
     return mergerComAgendamento(mapaA, mapaB, CAMPOS_CONTEUDO_SRS, CAMPOS_AGENDAMENTO_SRS);
 }
 
-export const CAMPOS_CONTEUDO_ITEM_SYNC = ["descricao", "pontos", "atributos", "categoria", "recorrencia", "chefaoId"];
+// "travadaAte" entrou aqui pra corrigir um bug real reportado pelo usuário: trancar uma missão num
+// aparelho não bloqueava editar/excluir ela nos outros -- cada aparelho só respeitava a própria
+// trava local. Sincronizar esse campo como qualquer outro conteúdo (mesmo mecanismo de "mais
+// recente vence") resolve isso sem precisar de nenhuma lógica nova de merge.
+export const CAMPOS_CONTEUDO_ITEM_SYNC = ["descricao", "pontos", "atributos", "categoria", "recorrencia", "chefaoId", "travadaAte"];
 export function itemParaSync(item) {
     return { id: item.id, feitoEm: item.feitoEm || {}, ...selecionarCampos(item, CAMPOS_CONTEUDO_ITEM_SYNC) };
 }

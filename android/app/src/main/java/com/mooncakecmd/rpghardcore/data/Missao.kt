@@ -55,10 +55,16 @@ data class Missao(
      * jogador perder HP de verdade por um ganho que nunca aconteceu (bug real, idêntico ao site --
      * ver GameRepository.alternarMissao). */
     val ultimaCuraAplicada: Int? = null,
-    /** "Trancar" uma missão por N dias (data ISO até quando fica travada). Local-only -- confirmado
-     * por leitura direta de sync-engine.js que `CAMPOS_CONTEUDO_ITEM_SYNC` NÃO inclui `travadaAte`,
-     * ou seja, é por-dispositivo, igual ao site (`item.travadaAte`, script.js). Enquanto travada,
-     * editar/excluir ficam bloqueados; concluir/desconcluir continua livre de propósito. */
+    /** Snapshot dos atributos CREDITADOS na última conclusão (não os atributos atuais da missão).
+     * Local-only. Sem isso, editar o(s) atributo(s) de uma missão já concluída e depois desmarcar
+     * ou excluir revertia a maestria do atributo ERRADO (o atual, não o que de fato ganhou o
+     * ponto) -- o atributo antigo ficava com ponto "preso" pra sempre, e o novo era descontado sem
+     * nunca ter sido creditado (bug real reportado pelo usuário). */
+    val ultimosAtributosCreditados: List<String> = emptyList(),
+    /** "Trancar" uma missão por N dias (data ISO até quando fica travada). SINCRONIZADO (faz parte
+     * de `CAMPOS_CONTEUDO_ITEM_SYNC` em sync-engine.js) -- trancar num aparelho bloqueia editar/
+     * excluir em todos (bug real reportado pelo usuário: antes ficava só no aparelho que trancou).
+     * Concluir/desconcluir continua livre de propósito, em qualquer aparelho. */
     val travadaAte: String? = null
 )
 

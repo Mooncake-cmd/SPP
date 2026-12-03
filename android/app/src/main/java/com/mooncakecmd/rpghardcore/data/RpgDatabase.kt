@@ -75,7 +75,17 @@ private val MIGRATION_5_6 = object : Migration(5, 6) {
     }
 }
 
-@Database(entities = [Missao::class, Chefao::class, Conquista::class, Recompensa::class], version = 6, exportSchema = false)
+// v6 -> v7 (Fase 7j): Missao.ultimosAtributosCreditados -- corrige maestria presa/descontada do
+// atributo errado quando a missão é editada depois de concluída (ver GameRepository.kt). DEFAULT
+// '[]' bate com o que o Converters.atributosParaTexto(emptyList()) produziria, pra linhas antigas
+// migrarem num estado equivalente a "nunca gravado" (cai no fallback `.ifEmpty { missao.atributos }`).
+private val MIGRATION_6_7 = object : Migration(6, 7) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE missoes ADD COLUMN ultimosAtributosCreditados TEXT NOT NULL DEFAULT '[]'")
+    }
+}
+
+@Database(entities = [Missao::class, Chefao::class, Conquista::class, Recompensa::class], version = 7, exportSchema = false)
 @TypeConverters(Converters::class)
 abstract class RpgDatabase : RoomDatabase() {
     abstract fun missaoDao(): MissaoDao
@@ -89,7 +99,7 @@ abstract class RpgDatabase : RoomDatabase() {
         fun get(context: Context): RpgDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(context.applicationContext, RpgDatabase::class.java, "rpg_hardcore.db")
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { instance = it }

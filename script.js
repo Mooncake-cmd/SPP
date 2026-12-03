@@ -567,18 +567,24 @@ function alternarItem(index, marcado) {
         if (item.chefaoId) aplicarDanoChefao(item.chefaoId, pontosConcedidos);
 
         item.ultimoValorConcedido = pontosConcedidos;
+        // NOVO: guarda os atributos CREDITADOS agora (não só os atuais) -- se a missão for editada
+        // depois (atributo trocado), desmarcar/excluir precisa reverter o atributo de verdade
+        // creditado, senão o atributo antigo fica com ponto "preso" pra sempre e o novo é
+        // descontado sem nunca ter sido creditado (bug real reportado pelo usuário).
+        item.ultimosAtributosCreditados = listaAtributos;
         item.diasAntesDoUltimoCompleto = diasAntes;
         item.diasSeguidosIncompleta = 0; // volta a valer o normal a partir de agora
     } else if (!marcado && item.feito) {
         const pontosDevolver = item.ultimoValorConcedido !== undefined ? item.ultimoValorConcedido : (parseInt(item.pontos) || 0);
         const cura = Math.ceil(pontosDevolver / 2) || 1;
+        const atributosParaReverter = item.ultimosAtributosCreditados !== undefined ? item.ultimosAtributosCreditados : listaAtributos;
         dados.pontosAcumulados = Math.max(0, dados.pontosAcumulados - pontosDevolver);
         dados.hp -= cura;
         // NOVO: reverte o dano no chefão ANTES do early-return de game over abaixo — senão desmarcar
         // uma missão que também zera o HP do jogador nunca chegaria a devolver o HP do chefão.
         if (item.chefaoId) reverterDanoChefao(item.chefaoId, pontosDevolver);
         if (dados.hp <= 0) { dados.hp = 0; item.feito = marcado; salvar(); verificarGameOver(); return; }
-        listaAtributos.forEach(attr => { if (dados.maestriaAcumulada[attr]) dados.maestriaAcumulada[attr] = Math.max(0, dados.maestriaAcumulada[attr] - 1); });
+        atributosParaReverter.forEach(attr => { if (dados.maestriaAcumulada[attr]) dados.maestriaAcumulada[attr] = Math.max(0, dados.maestriaAcumulada[attr] - 1); });
         if (item.diasAntesDoUltimoCompleto !== undefined) item.diasSeguidosIncompleta = item.diasAntesDoUltimoCompleto; // restaura o atraso que havia antes
     }
     item.feito = marcado; salvar();
@@ -614,8 +620,10 @@ function removerItem(index) {
         if (item.feito) {
             const pontosConcedidos = item.ultimoValorConcedido !== undefined ? item.ultimoValorConcedido : (parseInt(item.pontos) || 0);
             dados.pontosAcumulados -= pontosConcedidos;
-            let lista = item.atributos.split(',');
-            lista.forEach(a => { if(dados.maestriaAcumulada[a.trim()]) dados.maestriaAcumulada[a.trim()] -= 1; });
+            // Usa os atributos CREDITADOS na conclusão, não os atuais (ver alternarItem) -- senão
+            // excluir uma missão editada depois de concluída desconta o atributo errado.
+            const lista = item.ultimosAtributosCreditados !== undefined ? item.ultimosAtributosCreditados : item.atributos.split(',').map(a => a.trim());
+            lista.forEach(a => { if(dados.maestriaAcumulada[a]) dados.maestriaAcumulada[a] -= 1; });
             if (item.chefaoId) reverterDanoChefao(item.chefaoId, pontosConcedidos); // não deixa dano "preso" num chefão por causa de uma missão excluída
         }
         dados.itens.splice(index, 1); salvar();

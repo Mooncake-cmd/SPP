@@ -44,7 +44,11 @@ data class ItemSyncPayload(
     val categoria: String,
     val recorrencia: RecorrenciaPayload,
     val chefaoId: Long? = null,
-    val feitoEm: Map<String, FeitoEmEntry> = emptyMap()
+    val feitoEm: Map<String, FeitoEmEntry> = emptyMap(),
+    /** `travadaAte` entrou em `CAMPOS_CONTEUDO_ITEM_SYNC` (sync-engine.js) -- trancar uma missão
+     * agora sincroniza de verdade entre aparelhos (bug real reportado pelo usuário: antes só o
+     * aparelho que trancou via respeitava a trava). */
+    val travadaAte: String? = null
 )
 
 /** Forma que volta de sync-engine.js (itensFinal[chave]) -- igual ao payload, + `removido`. */
@@ -58,7 +62,8 @@ data class ItemSyncResult(
     val recorrencia: RecorrenciaPayload,
     val chefaoId: Long? = null,
     val feitoEm: Map<String, FeitoEmEntry> = emptyMap(),
-    val removido: Boolean = false
+    val removido: Boolean = false,
+    val travadaAte: String? = null
 )
 
 /** categoriasLocais.chefoes -- objeto completo (inclui hp, mesmo que o merge só compare o resto:

@@ -228,7 +228,11 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
             val pontosConcedidos = missao.ultimoValorConcedido ?: missao.pontos
             stats.pontosAcumulados = (stats.pontosAcumulados - pontosConcedidos).coerceAtLeast(0)
             atualizarPontosSnapshot()
-            aplicarDeltaMaestria(missao.atributos, -pontosConcedidos)
+            // Usa os atributos CREDITADOS na conclusão, não os atuais -- se a missão foi editada
+            // depois de concluída (ex.: atributo trocado de "A" pra "Aura"), reverter com base no
+            // atributo atual descontaria de quem nunca ganhou o ponto e deixaria o antigo "preso"
+            // pra sempre (bug real reportado pelo usuário, com e sem exclusão).
+            aplicarDeltaMaestria(missao.ultimosAtributosCreditados.ifEmpty { missao.atributos }, incrementar = false)
             missao.chefaoId?.let { reverterDanoChefao(it, pontosConcedidos) }
         }
         missaoDao.remover(id)
@@ -322,11 +326,11 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
      * caminho, pula a reversão de maestria/diasSeguidosIncompleta -- mesma ordem de execução do
      * site.
      *
-     * Correção de um bug real (idêntico ao site -- script.js:564/572, não corrigido lá ainda):
-     * concluir com `hp` perto/no máximo aplica menos cura que a teórica por causa do clamp em
-     * `maxHp`, mas desmarcar descontava a cura TEÓRICA inteira -- perda de HP sem nunca ter
-     * ganhado. Agora `ultimaCuraAplicada` grava o delta REAL (pós-clamp) na hora de concluir, e
-     * desmarcar desfaz exatamente esse valor, não um recálculo teórico.
+     * Correção de um bug real (idêntico ao que o site também já corrigiu, de forma independente,
+     * em `alternarItem`): concluir com `hp` perto/no máximo aplica menos cura que a teórica por
+     * causa do clamp em `maxHp`, mas desmarcar descontava a cura TEÓRICA inteira -- perda de HP
+     * sem nunca ter ganhado. `ultimaCuraAplicada` grava o delta REAL (pós-clamp) na hora de
+     * concluir, e desmarcar desfaz exatamente esse valor, não um recálculo teórico.
      */
     suspend fun alternarMissao(missao: Missao) = mutex.withLock {
         val concluindoAgora = !missao.feitoHoje
@@ -339,7 +343,7 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
             val cura = calcularCuraDaMissao(missao)
             stats.pontosAcumulados = (stats.pontosAcumulados + pontosConcedidos).coerceAtLeast(0)
             atualizarPontosSnapshot()
-            aplicarDeltaMaestria(missao.atributos, pontosConcedidos)
+            aplicarDeltaMaestria(missao.atributos, incrementar = true)
             val hpAntes = vitalPrefs.hp
             vitalPrefs.hp = (hpAntes + cura).coerceAtMost(vitalPrefs.maxHp)
             val curaRealAplicada = vitalPrefs.hp - hpAntes
@@ -348,13 +352,18 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
                 missao.copy(
                     feitoHoje = true, feitoEm = feitoEmAtualizado, diasSeguidosIncompleta = 0,
                     ultimoValorConcedido = pontosConcedidos, diasAntesDoUltimoCompleto = diasAntes,
-                    ultimaCuraAplicada = curaRealAplicada
+                    ultimaCuraAplicada = curaRealAplicada,
+                    // Snapshot dos atributos CREDITADOS agora -- se a missão for editada depois
+                    // (atributo trocado), desmarcar/excluir precisa reverter o atributo de verdade
+                    // creditado, não o que estiver lá na hora (bug real reportado pelo usuário).
+                    ultimosAtributosCreditados = missao.atributos
                 )
             )
             atualizarVitalSnapshot()
         } else {
             val pontosDevolver = missao.ultimoValorConcedido ?: missao.pontos
             val curaDevolver = missao.ultimaCuraAplicada ?: calcularCuraDaMissao(missao)
+            val atributosParaReverter = missao.ultimosAtributosCreditados.ifEmpty { missao.atributos }
             stats.pontosAcumulados = (stats.pontosAcumulados - pontosDevolver).coerceAtLeast(0)
             atualizarPontosSnapshot()
             missao.chefaoId?.let { reverterDanoChefao(it, pontosDevolver) }
@@ -367,7 +376,7 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
                 return@withLock
             }
             vitalPrefs.hp = novoHp
-            aplicarDeltaMaestria(missao.atributos, -pontosDevolver)
+            aplicarDeltaMaestria(atributosParaReverter, incrementar = false)
             missaoDao.upsert(
                 missao.copy(
                     feitoHoje = false, feitoEm = feitoEmAtualizado,
@@ -594,10 +603,18 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
         _vital.value = vitalPrefs.paraSnapshot()
     }
 
-    private fun aplicarDeltaMaestria(atributos: List<String>, delta: Int) {
+    /** `listaAtributos.forEach(attr => dados.maestriaAcumulada[attr] = (...||0)+1)` no site
+     * (script.js:alternarItem) -- SEMPRE +1/-1 por atributo, independente de quantos pontos a
+     * missão vale. Bug real reportado pelo usuário: aqui incrementava pelo valor em pontos da
+     * missão (`pontosConcedidos`) em vez de 1, dando maestria MUITO maior que o site pra missões
+     * de muito XP. */
+    private fun aplicarDeltaMaestria(atributos: List<String>, incrementar: Boolean) {
         if (atributos.isEmpty()) return
         stats.maestriaAcumulada = stats.maestriaAcumulada.toMutableMap().apply {
-            for (atributo in atributos) this[atributo] = ((this[atributo] ?: 0L) + delta).coerceAtLeast(0)
+            for (atributo in atributos) {
+                val atual = this[atributo] ?: 0L
+                this[atributo] = if (incrementar) atual + 1 else (atual - 1).coerceAtLeast(0)
+            }
         }
         atualizarMaestriaSnapshot()
     }
@@ -710,9 +727,13 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
                     ultimoValorConcedido = existente?.ultimoValorConcedido,
                     diasAntesDoUltimoCompleto = existente?.diasAntesDoUltimoCompleto,
                     ultimaCuraAplicada = existente?.ultimaCuraAplicada,
-                    // travadaAte é local-only (não vem do sync) -- preservar o que já havia, senão
-                    // uma sincronização destravaria silenciosamente qualquer missão trancada.
-                    travadaAte = existente?.travadaAte
+                    // Local-only (não vem do sync) -- preservar o que já havia.
+                    ultimosAtributosCreditados = existente?.ultimosAtributosCreditados ?: emptyList(),
+                    // travadaAte AGORA é sincronizado de verdade (ver sync-engine.js:
+                    // CAMPOS_CONTEUDO_ITEM_SYNC) -- bug real reportado pelo usuário: trancar uma
+                    // missão num aparelho não bloqueava edição/exclusão dela nos outros. Usa o
+                    // valor sincronizado, não mais preserva sempre o local.
+                    travadaAte = sincronizado.travadaAte
                 )
             )
         }
@@ -763,7 +784,8 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
         categoria = categoria,
         recorrencia = RecorrenciaPayload(recorrenciaTipo, diaSemana),
         chefaoId = chefaoId,
-        feitoEm = feitoEm.mapValues { (_, v) -> FeitoEmEntry(v.valor, v.atualizadoEm) }
+        feitoEm = feitoEm.mapValues { (_, v) -> FeitoEmEntry(v.valor, v.atualizadoEm) },
+        travadaAte = travadaAte
     )
 
     /** Mesmo parsing que o site faz de `item.atributos` (script.js:549) -- string separada por

@@ -19,6 +19,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
@@ -489,7 +490,9 @@ private fun MissaoFormDialog(
                             readOnly = true,
                             label = { Text("Dia da semana") },
                             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = menuDiaAberto) },
-                            modifier = Modifier.fillMaxWidth()
+                            // Sem isso, o Material3 não registra o toque no campo como "abrir o
+                            // menu" -- bug real reportado pelo usuário: o dropdown nunca abria.
+                            modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable)
                         )
                         DropdownMenu(expanded = menuDiaAberto, onDismissRequest = { menuDiaAberto = false }) {
                             NOMES_DIAS_SEMANA.forEachIndexed { indice, nome ->
@@ -506,7 +509,7 @@ private fun MissaoFormDialog(
                         readOnly = true,
                         label = { Text("Vincular a chefão (opcional)") },
                         trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = menuChefaoAberto) },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable)
                     )
                     DropdownMenu(expanded = menuChefaoAberto, onDismissRequest = { menuChefaoAberto = false }) {
                         DropdownMenuItem(text = { Text("(nenhum)") }, onClick = { chefaoSelecionado = null; menuChefaoAberto = false })
