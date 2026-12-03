@@ -62,17 +62,17 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun editarMissao(
-        id: Long, descricao: String, pontos: Int, atributos: List<String>, categoria: String,
+        id: String, descricao: String, pontos: Int, atributos: List<String>, categoria: String,
         recorrenciaTipo: String, diaSemana: Int?, chefaoId: Long?
     ) {
         viewModelScope.launch { repo.editarMissao(id, descricao, pontos, atributos, categoria, recorrenciaTipo, diaSemana, chefaoId) }
     }
 
-    fun removerMissao(id: Long) {
+    fun removerMissao(id: String) {
         viewModelScope.launch { repo.removerMissao(id) }
     }
 
-    fun trancarMissao(id: Long, dias: Int) {
+    fun trancarMissao(id: String, dias: Int) {
         viewModelScope.launch { repo.trancarMissao(id, dias) }
     }
 
@@ -100,11 +100,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repo.adicionarRecompensa(nome, custo) }
     }
 
-    fun resgatarRecompensa(id: Long) {
+    fun resgatarRecompensa(id: String) {
         viewModelScope.launch { repo.resgatarRecompensa(id) }
     }
 
-    fun removerRecompensa(id: Long) {
+    fun removerRecompensa(id: String) {
         viewModelScope.launch { repo.removerRecompensa(id) }
     }
 

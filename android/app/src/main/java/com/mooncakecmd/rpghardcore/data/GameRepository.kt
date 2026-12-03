@@ -180,7 +180,7 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
     ) {
         missaoDao.upsert(
             Missao(
-                id = System.currentTimeMillis(),
+                id = System.currentTimeMillis().toString(),
                 descricao = descricao,
                 pontos = pontos,
                 atributos = atributos,
@@ -199,7 +199,7 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
      * ultimoValorConcedido, diasAntesDoUltimoCompleto, travadaAte) -- nunca sobrescrever isso a
      * partir do diálogo de edição. */
     suspend fun editarMissao(
-        id: Long, descricao: String, pontos: Int, atributos: List<String>, categoria: String,
+        id: String, descricao: String, pontos: Int, atributos: List<String>, categoria: String,
         recorrenciaTipo: String, diaSemana: Int?, chefaoId: Long?
     ) = mutex.withLock {
         val existente = missaoDao.buscarPorId(id) ?: return@withLock
@@ -218,7 +218,7 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
     /** Excluir uma missão -- porta `removerItem` do site: bloqueada se travada; se a missão
      * estava concluída hoje, estorna os pontos concedidos, a maestria e o dano aplicado ao chefão
      * vinculado (nunca deixar "dano preso" num chefão por uma missão apagada). */
-    suspend fun removerMissao(id: Long) = mutex.withLock {
+    suspend fun removerMissao(id: String) = mutex.withLock {
         val missao = missaoDao.buscarPorId(id) ?: return@withLock
         if (estaMissaoTravada(missao)) {
             _avisoOperacao.value = "Essa missão está trancada até ${formatarDataIsoPtBr(missao.travadaAte!!)} — não pode ser excluída até lá."
@@ -238,7 +238,7 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
      * não entra na sincronização -- ver `Missao.travadaAte`). Não-op (com aviso) se já estiver
      * travada ou se N<=0 -- de propósito não existe "estender"/destravar manualmente (mesma regra
      * do site: só destrava sozinha quando a data passa). */
-    suspend fun trancarMissao(id: Long, dias: Int) {
+    suspend fun trancarMissao(id: String, dias: Int) {
         if (dias <= 0) return
         val missao = missaoDao.buscarPorId(id) ?: return
         if (estaMissaoTravada(missao)) {
@@ -274,14 +274,14 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
 
     /** `adicionarRecompensa` no site (script.js:511-516). */
     suspend fun adicionarRecompensa(nome: String, custo: Int) {
-        recompensaDao.upsert(Recompensa(id = System.currentTimeMillis(), nome = nome, custo = custo))
+        recompensaDao.upsert(Recompensa(id = System.currentTimeMillis().toString(), nome = nome, custo = custo))
     }
 
     /** Resgatar uma recompensa customizada -- porta `comprarRecompensa` do site (script.js:519-520):
      * debita o custo em XP se houver saldo suficiente; o resgate em si não tem nenhum efeito
      * automático além de debitar XP (o usuário se recompensa por fora) -- `_avisoOperacao` cobre os
      * dois `alert()` do site (sucesso e "pontos insuficientes"). */
-    suspend fun resgatarRecompensa(id: Long) = mutex.withLock {
+    suspend fun resgatarRecompensa(id: String) = mutex.withLock {
         val recompensa = recompensaDao.buscarPorId(id) ?: return@withLock
         if (stats.pontosAcumulados < recompensa.custo) {
             _avisoOperacao.value = "Pontos insuficientes!"
@@ -293,7 +293,7 @@ class GameRepository(context: Context, private val syncBridge: SyncBridge) {
     }
 
     /** `removerRecompensa` no site (script.js:522). */
-    suspend fun removerRecompensa(id: Long) {
+    suspend fun removerRecompensa(id: String) {
         recompensaDao.remover(id)
     }
 

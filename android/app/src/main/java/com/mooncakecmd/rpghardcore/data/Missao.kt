@@ -17,11 +17,19 @@ data class FeitoEmEntryLocal(val valor: Boolean, val atualizadoEm: Long)
  * Atenção: `chefaoId` precisa sobreviver mesmo sem UI de edição dedicada pra ele em todo contexto
  * -- se uma missão já vinculada a um chefão (por outro aparelho) for editada aqui, perder esse
  * campo ao salvar apagaria o vínculo pros outros aparelhos (ver plano, Fase 3).
+ *
+ * `id` é STRING, não Long: confirmado por bug real reportado pelo usuário que o site atribui ids
+ * compostos com underscore (`Date.now() + "_" + idx + "_" + random`, script.js:118-120) a missões
+ * antigas migradas de antes do campo `id` existir -- um `Long` nunca consegue representar isso, e
+ * tentar desserializar essa string como número quebra a sincronização inteira (mesmo princípio já
+ * usado em `Conquista.id`, que tem exatamente esse mesmo formato legado, ver RpgDao.kt). Missões
+ * criadas pelo próprio Android continuam usando `System.currentTimeMillis().toString()` -- só
+ * precisa aceitar o formato legado vindo de fora, nunca gerar um novo.
  */
 @Entity(tableName = "missoes")
 @Serializable
 data class Missao(
-    @PrimaryKey val id: Long,
+    @PrimaryKey val id: String,
     val descricao: String,
     val pontos: Int,
     val atributos: List<String> = emptyList(),

@@ -16,7 +16,7 @@ interface MissaoDao {
     suspend fun listarTodas(): List<Missao>
 
     @Query("SELECT * FROM missoes WHERE id = :id")
-    suspend fun buscarPorId(id: Long): Missao?
+    suspend fun buscarPorId(id: String): Missao?
 
     @Upsert
     suspend fun upsert(missao: Missao)
@@ -25,7 +25,7 @@ interface MissaoDao {
     suspend fun inserirTodas(missoes: List<Missao>)
 
     @Query("DELETE FROM missoes WHERE id = :id")
-    suspend fun remover(id: Long)
+    suspend fun remover(id: String)
 }
 
 @Dao
@@ -61,7 +61,7 @@ interface RecompensaDao {
     suspend fun listarTodas(): List<Recompensa>
 
     @Query("SELECT * FROM recompensas WHERE id = :id")
-    suspend fun buscarPorId(id: Long): Recompensa?
+    suspend fun buscarPorId(id: String): Recompensa?
 
     @Upsert
     suspend fun upsert(recompensa: Recompensa)
@@ -70,7 +70,7 @@ interface RecompensaDao {
     suspend fun inserirTodas(recompensas: List<Recompensa>)
 
     @Query("DELETE FROM recompensas WHERE id = :id")
-    suspend fun remover(id: Long)
+    suspend fun remover(id: String)
 }
 
 @Dao

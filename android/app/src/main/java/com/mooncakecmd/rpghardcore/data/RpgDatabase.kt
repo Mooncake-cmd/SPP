@@ -37,7 +37,45 @@ private val MIGRATION_4_5 = object : Migration(4, 5) {
     }
 }
 
-@Database(entities = [Missao::class, Chefao::class, Conquista::class, Recompensa::class], version = 5, exportSchema = false)
+// v5 -> v6 (Fase 7h): Missao.id e Recompensa.id passam de Long pra String. Bug real reportado pelo
+// usuário: o site atribui ids compostos com underscore (`Date.now() + "_" + idx + "_" + random`,
+// script.js:118-124) a itens/recompensas antigos migrados de antes do campo `id` existir -- um
+// `Long` nunca representa isso, e a sincronização inteira quebrava ao tentar desserializar essa
+// string como número (`Conquista.id` já era String desde a Fase 4 por essa mesma razão). SQLite
+// não suporta ALTER COLUMN de tipo, então recria as duas tabelas (CREATE+INSERT+DROP+RENAME,
+// preservando todas as linhas existentes via CAST(id AS TEXT) -- ids antigos, sempre numéricos no
+// Android até aqui, viram a representação textual exata do mesmo número).
+private val MIGRATION_5_6 = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS `missoes_new` (
+                `id` TEXT NOT NULL, `descricao` TEXT NOT NULL, `pontos` INTEGER NOT NULL,
+                `atributos` TEXT NOT NULL, `categoria` TEXT NOT NULL, `recorrenciaTipo` TEXT NOT NULL,
+                `diaSemana` INTEGER, `chefaoId` INTEGER, `feitoEm` TEXT NOT NULL,
+                `feitoHoje` INTEGER NOT NULL, `diasSeguidosIncompleta` INTEGER NOT NULL,
+                `ultimoValorConcedido` INTEGER, `diasAntesDoUltimoCompleto` INTEGER,
+                `ultimaCuraAplicada` INTEGER, `travadaAte` TEXT, PRIMARY KEY(`id`))"""
+        )
+        db.execSQL(
+            """INSERT INTO missoes_new (id, descricao, pontos, atributos, categoria, recorrenciaTipo,
+                diaSemana, chefaoId, feitoEm, feitoHoje, diasSeguidosIncompleta, ultimoValorConcedido,
+                diasAntesDoUltimoCompleto, ultimaCuraAplicada, travadaAte)
+               SELECT CAST(id AS TEXT), descricao, pontos, atributos, categoria, recorrenciaTipo,
+                diaSemana, chefaoId, feitoEm, feitoHoje, diasSeguidosIncompleta, ultimoValorConcedido,
+                diasAntesDoUltimoCompleto, ultimaCuraAplicada, travadaAte
+               FROM missoes"""
+        )
+        db.execSQL("DROP TABLE missoes")
+        db.execSQL("ALTER TABLE missoes_new RENAME TO missoes")
+
+        db.execSQL("CREATE TABLE IF NOT EXISTS `recompensas_new` (`id` TEXT NOT NULL, `nome` TEXT NOT NULL, `custo` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+        db.execSQL("INSERT INTO recompensas_new (id, nome, custo) SELECT CAST(id AS TEXT), nome, custo FROM recompensas")
+        db.execSQL("DROP TABLE recompensas")
+        db.execSQL("ALTER TABLE recompensas_new RENAME TO recompensas")
+    }
+}
+
+@Database(entities = [Missao::class, Chefao::class, Conquista::class, Recompensa::class], version = 6, exportSchema = false)
 @TypeConverters(Converters::class)
 abstract class RpgDatabase : RoomDatabase() {
     abstract fun missaoDao(): MissaoDao
@@ -51,7 +89,7 @@ abstract class RpgDatabase : RoomDatabase() {
         fun get(context: Context): RpgDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(context.applicationContext, RpgDatabase::class.java, "rpg_hardcore.db")
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { instance = it }

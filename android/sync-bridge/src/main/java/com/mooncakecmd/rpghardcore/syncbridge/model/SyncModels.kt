@@ -30,10 +30,14 @@ data class RecorrenciaPayload(val tipo: String, val diaSemana: Int? = null)
  * formato real de `item.atributos` no site (script.js:549: `item.atributos.split(',')`); sync-
  * engine.js não transforma o campo, só repassa o que vier. A conversão pra `List<String>` (mais
  * conveniente no Kotlin) acontece na fronteira, em GameRepository (paraSyncPayload/
- * aplicarItensSincronizados), igual ao site faz localmente quando precisa de uma lista. */
+ * aplicarItensSincronizados), igual ao site faz localmente quando precisa de uma lista.
+ *
+ * `id` é STRING, não Long: o site atribui ids compostos com underscore a itens antigos migrados
+ * de antes do campo `id` existir (`Date.now() + "_" + idx + "_" + random`, script.js:118-120) --
+ * ver `Missao.id` (:app) pra mais contexto desse bug real. */
 @Serializable
 data class ItemSyncPayload(
-    val id: Long,
+    val id: String,
     val descricao: String,
     val pontos: Int,
     val atributos: String = "",
@@ -46,7 +50,7 @@ data class ItemSyncPayload(
 /** Forma que volta de sync-engine.js (itensFinal[chave]) -- igual ao payload, + `removido`. */
 @Serializable
 data class ItemSyncResult(
-    val id: Long,
+    val id: String,
     val descricao: String,
     val pontos: Int,
     val atributos: String = "",
@@ -96,13 +100,13 @@ data class ConquistaSync(
 data class StatsOwnPayload(val pontosAcumulados: Long, val maestriaAcumulada: Map<String, Long> = emptyMap())
 
 /** categoriasLocais.recompensas -- mesmos campos de `iguaisConteudoRecompensa` em sync-engine.js
- * (nome/custo). */
+ * (nome/custo). `id` é STRING pelo mesmo motivo de `ItemSyncPayload.id` (ver ali). */
 @Serializable
-data class RecompensaSyncPayload(val id: Long, val nome: String, val custo: Int)
+data class RecompensaSyncPayload(val id: String, val nome: String, val custo: Int)
 
 /** recompensasFinal[chave]. */
 @Serializable
-data class RecompensaSyncResult(val id: Long, val nome: String, val custo: Int, val removido: Boolean = false)
+data class RecompensaSyncResult(val id: String, val nome: String, val custo: Int, val removido: Boolean = false)
 
 /** Uma entrada do histórico de 30 dias -- mesmos campos/ordem de VitalPrefs.HistoricoDiarioEntry
  * (:app), repetido aqui porque :sync-bridge não depende de :app. */
