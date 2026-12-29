@@ -1282,17 +1282,21 @@ function atualizarRespostaCloze(prefixo) {
 }
 
 // Monta o objeto do card: cloze (se houver lacunas marcadas no estado) ou normal (comportamento de sempre).
-function construirCardObjetoSRS(tema, subtema, resposta, estadoCloze) {
+// NOVO: "referencia" é um campo opcional, independente de pergunta/resposta/lacunas (ex: "Lei
+// 8.906/94, art. 2º, § 1º") -- nunca participa do cloze nem é sobrescrito ao marcar lacunas, por
+// isso entra como parâmetro próprio em vez de ser extraído de subtema/resposta/estadoCloze.
+function construirCardObjetoSRS(tema, subtema, resposta, estadoCloze, referencia) {
     const temLacunas = estadoCloze && estadoCloze.ativo && estadoCloze.segmentos.some(s => s.lacuna);
     if (temLacunas) {
         return {
             id: Date.now(), tema: tema, subtema: subtema, tipo: "cloze",
             clozePartes: estadoCloze.segmentos.map(s => ({ texto: s.texto, lacuna: s.lacuna })),
             resposta: estadoCloze.segmentos.filter(s => s.lacuna).map(s => s.texto.trim()).filter(Boolean).join(", "),
+            referencia: referencia || "",
             data_proxima_revisao: hojeISO(), intervalo_atual: 0, fsrsEstabilidade: 0, fsrsDificuldade: 0, fsrsUltimaRevisao: null
         };
     }
-    return { id: Date.now(), tema: tema, subtema: subtema, tipo: "normal", resposta: resposta, data_proxima_revisao: hojeISO(), intervalo_atual: 0, fsrsEstabilidade: 0, fsrsDificuldade: 0, fsrsUltimaRevisao: null };
+    return { id: Date.now(), tema: tema, subtema: subtema, tipo: "normal", resposta: resposta, referencia: referencia || "", data_proxima_revisao: hojeISO(), intervalo_atual: 0, fsrsEstabilidade: 0, fsrsDificuldade: 0, fsrsUltimaRevisao: null };
 }
 
 // Extrai o texto e a resposta-alvo de um segmento cloze, aceitando tanto o formato novo ({texto, lacuna})
@@ -1340,6 +1344,7 @@ function adicionarCardSRS() {
     const tema = document.getElementById("srs-tema").value.trim();
     const subtema = document.getElementById("srs-subtema").value.trim();
     const resposta = document.getElementById("srs-resposta").value.trim();
+    const referencia = document.getElementById("srs-referencia").value.trim();
     if(!tema || !subtema) return alert("Preencha Tema e Subtema!");
 
     if (editarCardIdAtual) {
@@ -1349,6 +1354,7 @@ function adicionarCardSRS() {
         const temLacunas = estadoClozeSRS.ativo && estadoClozeSRS.segmentos.some(s => s.lacuna);
         item.tema = tema;
         item.subtema = subtema;
+        item.referencia = referencia; // independente de normal/cloze -- sempre sobrescreve com o valor atual do campo (permite apagar)
         // Ver comentário em limparCampoRicoAnkiAoEditar — mesmo motivo da edição inline na lista.
         // frenteTemplateHtml/camposFrente nunca são usados por card cloze (a pergunta vem sempre de
         // clozePartes), então limpar aqui sempre é seguro nos dois ramos abaixo.
@@ -1380,10 +1386,10 @@ function adicionarCardSRS() {
     const duplicado = dados.srsItems.some(i => i.tema.trim().toLowerCase() === tema.toLowerCase() && i.subtema.trim().toLowerCase() === subtema.toLowerCase());
     if (duplicado && !confirm("Já existe um card com esse tema e pergunta. Deseja adicionar mesmo assim?")) return;
 
-    const novoCard = construirCardObjetoSRS(tema, subtema, resposta, estadoClozeSRS);
+    const novoCard = construirCardObjetoSRS(tema, subtema, resposta, estadoClozeSRS, referencia);
     aplicarImagensPendentesNoCard(novoCard, "srs").then(() => {
         dados.srsItems.push(novoCard);
-        document.getElementById("srs-subtema").value = ""; document.getElementById("srs-resposta").value = "";
+        document.getElementById("srs-subtema").value = ""; document.getElementById("srs-resposta").value = ""; document.getElementById("srs-referencia").value = "";
         cancelarModoClozeSRS('srs');
         resetarImagensPendentes('srs');
         srsItemsAlterado = true;
@@ -1408,6 +1414,7 @@ function carregarCardParaEdicao(idCard) {
     document.getElementById("srs-tema").value = item.tema;
     document.getElementById("srs-subtema").value = item.subtema;
     document.getElementById("srs-resposta").value = item.resposta || "";
+    document.getElementById("srs-referencia").value = item.referencia || "";
     editarCardIdAtual = idCard;
     atualizarBotaoAdicionarCardSRS();
 
@@ -1433,6 +1440,7 @@ function cancelarEdicaoCardSRS() {
     document.getElementById("srs-tema").value = "";
     document.getElementById("srs-subtema").value = "";
     document.getElementById("srs-resposta").value = "";
+    document.getElementById("srs-referencia").value = "";
     cancelarModoClozeSRS("srs");
     resetarImagensPendentes("srs");
     atualizarBotaoAdicionarCardSRS();
@@ -3856,11 +3864,17 @@ function renderizarCardNaAreaRevisao(card) {
         (card.frenteTemplateHtml ? `<div class="srs-campo-caixa">${card.frenteTemplateHtml}</div>`
             : (card.camposFrente ? montarCaixasCamposAnki(card.camposFrente) : escaparComHtmlProtegido(card.subtema))) +
         (ehMultiplaEscolha ? renderizarOpcoesMultiplaEscolhaSRS(card.opcoesMultiplaEscolha) : "");
+    // NOVO: referência opcional (ex: "Lei 8.906/94, art. 2º, § 1º") -- igual pros dois tipos de
+    // card, revelada junto com o resto da resposta (reaproveita o mesmo #srs-resposta-area/
+    // revelarRespostaSRS abaixo, sem lógica de revelação nova). Um card cloze sem camposVerso hoje
+    // não ganha NENHUMA área de resposta (a lacuna já revela inline, ver comentário logo abaixo) --
+    // com referência, essa área passa a existir só pra ela.
+    const temReferencia = !!(card.referencia && card.referencia.trim());
     // Cloze só ganha área de resposta separada quando existem campos complementares de verdade
-    // (ex: Embasamento, ✚ Saiba mais) — a resposta da lacuna em si já aparece revelada dentro da
-    // própria pergunta (ver revelarRespostaSRS), então sem camposVerso o comportamento de sempre
-    // (nenhuma área de resposta pro cloze) é mantido.
-    const temAreaResposta = ehCloze ? !!(card.camposVerso && card.camposVerso.length > 0) : true;
+    // (ex: Embasamento, ✚ Saiba mais) ou uma referência — a resposta da lacuna em si já aparece
+    // revelada dentro da própria pergunta (ver revelarRespostaSRS), então sem isso o comportamento
+    // de sempre (nenhuma área de resposta pro cloze) é mantido.
+    const temAreaResposta = (ehCloze ? !!(card.camposVerso && card.camposVerso.length > 0) : true) || temReferencia;
     // NOVO: pra múltipla escolha, o "gabarito" nunca é só a caixa crua do campo — o template original
     // sempre rotulava ele (ex: "GABARITO: {{Opcao1}}"), texto que se perde na extração por campo (só
     // pegamos o valor do campo referenciado, não o texto ao redor dele no template). Sintetizamos um
@@ -3870,8 +3884,13 @@ function renderizarCardNaAreaRevisao(card) {
         : (card.versoTemplateHtml ? `<div class="srs-campo-caixa">${card.versoTemplateHtml}</div>`
             : (card.camposVerso
                 ? montarCaixasCamposAnki(card.camposVerso)
-                : (card.resposta ? escaparComHtmlProtegido(card.resposta) : '<em style="color:var(--text-secondary);">(sem resposta cadastrada)</em>')));
-    const blocoResposta = temAreaResposta ? `<div id="srs-resposta-area" class="oculto" style="margin-top: 15px; padding-top: 15px; border-top: 1px dashed var(--border-color); font-size: 1em; color: var(--secondary-color);"><div id="srs-imagem-resposta-atual" class="srs-card-imagem oculto"></div><div id="srs-midia-resposta-atual" class="srs-card-midia oculto"></div>${corpoResposta}</div>` : "";
+                // NOVO: cloze sem camposVerso não tem "resposta cadastrada" nenhuma pra mostrar aqui
+                // (card.resposta é só a lista de lacunas concatenada, uso interno -- já aparece revelada
+                // inline na pergunta) -- sem esse `ehCloze ? ""`, ativar a área só pra referência (acima)
+                // reexibiria esse texto redundante, ou pior, "(sem resposta cadastrada)" sem sentido num cloze.
+                : (ehCloze ? "" : (card.resposta ? escaparComHtmlProtegido(card.resposta) : '<em style="color:var(--text-secondary);">(sem resposta cadastrada)</em>'))));
+    const blocoReferencia = temReferencia ? `<div class="srs-card-referencia" style="margin-top:10px; font-size:0.85em; font-style:italic; color:var(--text-secondary);">📖 ${escaparHtml(card.referencia)}</div>` : "";
+    const blocoResposta = temAreaResposta ? `<div id="srs-resposta-area" class="oculto" style="margin-top: 15px; padding-top: 15px; border-top: 1px dashed var(--border-color); font-size: 1em; color: var(--secondary-color);"><div id="srs-imagem-resposta-atual" class="srs-card-imagem oculto"></div><div id="srs-midia-resposta-atual" class="srs-card-midia oculto"></div>${corpoResposta}${blocoReferencia}</div>` : "";
     const avisoPreview = modoPreviewSRS ? `<div class="srs-preview-banner">🔍 Pré-visualização — não conta para o histórico de revisões <button onclick="sairDoPreviewSRS()">Voltar para a fila</button></div>` : "";
     // NOVO: última data de revisão ANTERIOR desse card, discreta ao lado do intervalo atual — omitida
     // por completo quando o card nunca foi revisado (ver dataUltimaRevisaoAnterior).
@@ -4233,6 +4252,14 @@ function editarCampoSRS(id, campo, valor) {
         limparCampoRicoAnkiAoEditar(item, 'resposta');
         srsItemsAlterado = true; salvar(); return;
     }
+    // NOVO: mesmo guard do campo "resposta" acima, pra referência (o placeholder nunca deve ser salvo
+    // como se fosse o texto de verdade digitado pelo usuário). O emoji "📖" fica FORA da área
+    // contenteditable nos templates da lista (ver renderizarListaSRS) -- não entra em this.innerText,
+    // então não precisa ser removido aqui.
+    if (campo === 'referencia' && (valorLimpo === '' || valorLimpo === '(sem referência — clique para adicionar)')) {
+        item.referencia = "";
+        srsItemsAlterado = true; salvar(); return;
+    }
     if ((campo === 'tema' || campo === 'subtema') && valorLimpo === '') { salvar(); return; } // não permite ficar vazio
     item[campo] = valorLimpo;
     if (campo === 'subtema') limparCampoRicoAnkiAoEditar(item, 'frente');
@@ -4355,11 +4382,20 @@ function renderizarListaSRS() {
                 const texto = obterTextoSegmentoCloze(seg);
                 fraseHtml += seg.lacuna ? `<span class="cloze-palavra-lista">${escaparHtml(texto)}</span>` : escaparHtml(texto);
             });
-            corpoHtml = `<strong>🕳 ${fraseHtml}</strong><div style="font-size:0.85em; color:var(--text-secondary); margin-top:4px;">Resposta: ${escaparComHtmlProtegido(item.resposta)} <button class="btn-editar-cloze" onclick="carregarCardParaEdicao(${item.id})" title="Editar lacunas">✏️ Editar</button></div>`;
+            // NOVO: referência opcional, editável inline igual à resposta logo abaixo (ver editarCampoSRS)
+            // -- cloze edita tema/subtema/lacunas só pelo formulário (botão "Editar"), mas a referência
+            // não precisa do formulário (não participa de lacuna nenhuma), então fica editável aqui direto.
+            const referenciaTxtCloze = item.referencia ? escaparComHtmlProtegido(item.referencia) : '(sem referência — clique para adicionar)';
+            corpoHtml = `<strong>🕳 ${fraseHtml}</strong><div style="font-size:0.85em; color:var(--text-secondary); margin-top:4px;">Resposta: ${escaparComHtmlProtegido(item.resposta)} <button class="btn-editar-cloze" onclick="carregarCardParaEdicao(${item.id})" title="Editar lacunas">✏️ Editar</button></div><div style="font-size:0.8em; font-style:italic; color:var(--text-secondary); margin-top:2px;">📖 <span contenteditable="true" onblur="editarCampoSRS(${item.id}, 'referencia', this.innerText)">${referenciaTxtCloze}</span></div>`;
         } else {
             const respostaTxt = item.resposta ? escaparComHtmlProtegido(item.resposta) : '(sem resposta — clique para adicionar)';
+            const referenciaTxt = item.referencia ? escaparComHtmlProtegido(item.referencia) : '(sem referência — clique para adicionar)';
             const temImagem = item.imagemPerguntaId || item.imagemRespostaId;
-            corpoHtml = `<strong contenteditable="true" onblur="editarCampoSRS(${item.id}, 'subtema', this.innerText)">${escaparComHtmlProtegido(item.subtema)}</strong>${temImagem ? ' <span title="Este card tem imagem">🖼️</span>' : ''}<div style="font-size:0.85em; color:var(--text-secondary); margin-top:4px;" contenteditable="true" onblur="editarCampoSRS(${item.id}, 'resposta', this.innerText)">${respostaTxt}</div>`;
+            // NOVO: o emoji "📖" fica FORA do <span contenteditable> de propósito -- só o texto de
+            // verdade (ou o placeholder) entra na área editável, senão this.innerText no onblur viria
+            // com o emoji grudado no valor salvo (strings são imutáveis, não dava pra "limpar" depois
+            // em editarCampoSRS sem reescrever a lógica -- mais simples nunca deixar entrar).
+            corpoHtml = `<strong contenteditable="true" onblur="editarCampoSRS(${item.id}, 'subtema', this.innerText)">${escaparComHtmlProtegido(item.subtema)}</strong>${temImagem ? ' <span title="Este card tem imagem">🖼️</span>' : ''}<div style="font-size:0.85em; color:var(--text-secondary); margin-top:4px;" contenteditable="true" onblur="editarCampoSRS(${item.id}, 'resposta', this.innerText)">${respostaTxt}</div><div style="font-size:0.8em; font-style:italic; color:var(--text-secondary); margin-top:2px;">📖 <span contenteditable="true" onblur="editarCampoSRS(${item.id}, 'referencia', this.innerText)">${referenciaTxt}</span></div>`;
         }
         partesHtml.push(`<div class="srs-item-mini"><div style="flex:1;"><input class="srs-tag-input" list="lista-temas-srs" value="${escaparHtml(item.tema)}" onblur="editarCampoSRS(${item.id}, 'tema', this.value)"><br>${corpoHtml}</div><div style="text-align:right;"><div style="font-size:0.8em; color:var(--text-secondary); white-space:nowrap;">Rev: ${partesData[2]}/${partesData[1]}</div><button class="btn-preview-card-srs" onclick="visualizarCardSRS(${item.id})" title="Pré-visualizar como esse card é exibido (não conta para o histórico)">👁️</button><button onclick="removerCardSRS(${item.id})" style="background:none; color:var(--danger-color); padding:0; font-size:1.2em;">&times;</button></div></div>`);
     });
@@ -6492,6 +6528,7 @@ function abrirModalSrsRapido() {
     document.getElementById("srs-rapido-tema").value = livro ? livro.titulo : "";
     document.getElementById("srs-rapido-subtema").value = textoSelecionadoAtual;
     document.getElementById("srs-rapido-resposta").value = "";
+    document.getElementById("srs-rapido-referencia").value = "";
     document.getElementById("srs-rapido-modal").classList.remove("modal-oculto");
 }
 function virarAnotacaoEmSrs(idAnotacao) {
@@ -6504,6 +6541,7 @@ function virarAnotacaoEmSrs(idAnotacao) {
     document.getElementById("srs-rapido-tema").value = livro.titulo;
     document.getElementById("srs-rapido-subtema").value = anotacao.trecho;
     document.getElementById("srs-rapido-resposta").value = "";
+    document.getElementById("srs-rapido-referencia").value = "";
     document.getElementById("srs-rapido-modal").classList.remove("modal-oculto");
 }
 function fecharModalSrsRapido() {
@@ -6524,12 +6562,13 @@ function confirmarSrsRapido() {
     const tema = document.getElementById("srs-rapido-tema").value.trim();
     const subtema = document.getElementById("srs-rapido-subtema").value.trim();
     const resposta = document.getElementById("srs-rapido-resposta").value.trim();
+    const referencia = document.getElementById("srs-rapido-referencia").value.trim();
     if (!tema || !subtema) { alert("Preencha Tema e Pergunta!"); return; }
 
     const duplicado = dados.srsItems.some(i => i.tema.trim().toLowerCase() === tema.toLowerCase() && i.subtema.trim().toLowerCase() === subtema.toLowerCase());
     if (duplicado && !confirm("Já existe um card com esse tema e pergunta. Deseja adicionar mesmo assim?")) return;
 
-    const novoCard = construirCardObjetoSRS(tema, subtema, resposta, estadoClozeRapido);
+    const novoCard = construirCardObjetoSRS(tema, subtema, resposta, estadoClozeRapido, referencia);
     aplicarImagensPendentesNoCard(novoCard, "rapido").then(() => {
         dados.srsItems.push(novoCard);
         fecharModalSrsRapido();
@@ -8192,7 +8231,7 @@ function mapaParaArrayComId(mapa, ordemLocalAtual) {
 // --- simples em vez de um mapa por data: CONTEÚDO (editar o card) e AGENDAMENTO (resultado de
 // --- revisar -- data_proxima_revisao/fsrs*). Revisar com conteúdo local desatualizado não pode
 // --- clobberar uma edição de conteúdo mais recente feita em outro aparelho, e vice-versa. ---
-const CAMPOS_CONTEUDO_SRS = ["tema", "subtema", "tipo", "resposta", "clozePartes"];
+const CAMPOS_CONTEUDO_SRS = ["tema", "subtema", "tipo", "resposta", "clozePartes", "referencia"];
 const CAMPOS_AGENDAMENTO_SRS = ["data_proxima_revisao", "intervalo_atual", "fsrsEstabilidade", "fsrsDificuldade", "fsrsUltimaRevisao"];
 
 function selecionarCampos(obj, campos) {

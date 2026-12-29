@@ -356,6 +356,7 @@
                     <input type="text" id="srs-tema" list="lista-temas-srs" placeholder="Tema (ex: Matemática::Álgebra)">
                     <input type="text" id="srs-subtema" placeholder="Subtema / Pergunta (ex: O que é Dolo?)">
                     <input type="text" id="srs-resposta" placeholder="Resposta (opcional)">
+                    <input type="text" id="srs-referencia" placeholder="Referência (opcional, ex: Lei 8.906/94, art. 2º, § 1º)">
                     <button type="button" class="btn-cloze-marcar" id="btn-cloze-srs" onclick="alternarModoClozeSRS('srs')">🕳 Marcar lacunas</button>
                     <button onclick="adicionarCardSRS()" id="btn-adicionar-card-srs">+ Card</button>
                     <button onclick="cancelarEdicaoCardSRS()" id="btn-cancelar-edicao-srs" class="oculto" style="background: var(--text-secondary);">Cancelar edição</button>
@@ -934,6 +935,7 @@
             <input type="text" id="srs-rapido-tema" list="lista-temas-srs" placeholder="Tema (ex: Matemática::Álgebra)">
             <input type="text" id="srs-rapido-subtema" placeholder="Pergunta">
             <textarea id="srs-rapido-resposta" placeholder="Resposta"></textarea>
+            <input type="text" id="srs-rapido-referencia" placeholder="Referência (opcional, ex: Lei 8.906/94, art. 2º, § 1º)">
             <div class="form-group" style="margin-top: 10px;">
                 <button type="button" class="btn-inverter-pergunta-resposta" onclick="inverterPerguntaRespostaRapido()" title="Trocar o conteúdo dos dois campos">🔄 Inverter Pergunta/Resposta</button>
             </div>
